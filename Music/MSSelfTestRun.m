@@ -4,6 +4,8 @@
 // report, puts the saved settings back and restarts Music, which then opens the report.
 #import <UIKit/UIKit.h>
 #import <notify.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
 #import "MSSelfTestRun.h"
 #import "../Shared/MSSelfTest.h"
 #import "../Shared/MSPrefs.h"
@@ -61,6 +63,31 @@ static UIView *FindView(UIView *root, BOOL (^match)(UIView *v)) {
         [st addObjectsFromArray:v.subviews];
     }
     return nil;
+}
+
+// Runs Music's own tap handler on the mini player, the one a real tap triggers (ours, named MS…, skipped).
+static BOOL FireMusicTap(UIView *root) {
+    NSMutableArray *st = [NSMutableArray arrayWithObject:root];
+    while (st.count) {
+        UIView *v = st.firstObject; [st removeObjectAtIndex:0];
+        for (UIGestureRecognizer *gr in v.gestureRecognizers) {
+            if (![gr isKindOfClass:UITapGestureRecognizer.class] || !gr.enabled) continue;
+            NSArray *targets = nil;
+            @try { targets = [gr valueForKey:@"_targets"]; } @catch (__unused NSException *e) {}
+            for (id t in targets) {
+                id target = nil;
+                @try { target = [t valueForKey:@"_target"]; } @catch (__unused NSException *e) {}
+                Ivar iv = class_getInstanceVariable([t class], "_action");
+                if (!target || !iv || [NSStringFromClass([target class]) hasPrefix:@"MS"]) continue;
+                SEL action = *(SEL *)((uint8_t *)(__bridge void *)t + ivar_getOffset(iv));
+                if (!action || ![target respondsToSelector:action]) continue;
+                ((void (*)(id, SEL, id))objc_msgSend)(target, action, gr);
+                return YES;
+            }
+        }
+        [st addObjectsFromArray:v.subviews];
+    }
+    return NO;
 }
 
 #pragma mark - Network / other-process checks
@@ -133,12 +160,13 @@ static NSArray<NSArray *> *Steps(void) {
             return ([n containsString:@"MiniPlayer"] || [n containsString:@"PaletteContainerView"]) && !v.hidden && v.alpha > 0.05 && v.window && v.bounds.size.height > 30;
         });
         if (!mini) { Line(@"INFO", @"Now Playing", @"no mini player (play a song before testing to cover Now Playing)"); next(); return; }
-        BOOL opened = [mini accessibilityActivate];
-        if (!opened) for (UIView *v in mini.subviews) if ([v accessibilityActivate]) { opened = YES; break; }
+        BOOL tapped = FireMusicTap(mini);
+        if (!tapped) { [mini accessibilityActivate]; }
         After(3.5, ^{
             UIViewController *top = Top();
             BOOL showing = [MSNowPlaying isNowPlayingController:top] || [NSStringFromClass(top.class) containsString:@"NowPlaying"];
-            Line(showing ? @"PASS" : @"FAIL", @"Open Now Playing", showing ? NSStringFromClass(top.class) : @"didn't open from the mini player");
+            Line(showing ? @"PASS" : @"FAIL", @"Open Now Playing", showing ? NSStringFromClass(top.class)
+                 : tapped ? @"Music's mini player tap ran but Now Playing didn't open" : @"no tap handler found on the mini player");
             if (!showing) { next(); return; }
             After(3.0, ^{   // let lyrics, glass, sleep timer etc. attach and report
                 [top dismissViewControllerAnimated:YES completion:nil];
