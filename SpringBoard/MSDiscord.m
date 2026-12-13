@@ -53,6 +53,11 @@ typedef NS_ENUM(NSInteger, DCConnectionState) { DCDisconnected, DCConnecting, DC
 // Pictures
 @property (nonatomic, copy) NSString *musicIcon;   // mp:external/... of the Music icon
 @property (nonatomic) BOOL musicIconLoading;
+@property (nonatomic) CFAbsoluteTime iconWaitStart;      // holding the first status until the icon is ready
+@property (nonatomic) CFAbsoluteTime graceUntil;         // "nothing playing" not shown before this (gap between songs)
+@property (nonatomic) NSUInteger stopGeneration;
+@property (nonatomic, copy) NSString *lastSentSong;
+@property (nonatomic) CFAbsoluteTime lastSendTime;
 @property (nonatomic, copy) NSString *musicIconApp;   // application the icon was proxied for
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *artCache;   // song -> asset id ("" = uploading)
 @property (nonatomic, strong) NSData *artData;        // the phone's artwork for the current song
@@ -64,6 +69,8 @@ typedef NS_ENUM(NSInteger, DCConnectionState) { DCDisconnected, DCConnecting, DC
 @end
 
 @implementation MSDiscord
+
+static NSString *MSDIconCachePath(void) { return MSJBPath(@"/var/mobile/Library/MusicStuff/discord-icon.plist"); }
 
 + (instancetype)shared {
     static MSDiscord *d;
@@ -81,6 +88,13 @@ typedef NS_ENUM(NSInteger, DCConnectionState) { DCDisconnected, DCConnecting, DC
         _session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration delegate:self delegateQueue:oq];
         _artCache = [NSMutableDictionary dictionary];
         _status = @"off";
+        // The Music icon picture from last time, so the very first status after a respring already has it.
+        NSDictionary *icon = [NSDictionary dictionaryWithContentsOfFile:MSDIconCachePath()];
+        if ([icon[@"asset"] isKindOfClass:NSString.class] && [icon[@"app"] isKindOfClass:NSString.class]
+            && NSDate.date.timeIntervalSince1970 - [icon[@"at"] doubleValue] < 3 * 86400) {   // refetched every few days
+            _musicIcon = icon[@"asset"];
+            _musicIconApp = icon[@"app"];
+        }
     }
     return self;
 }
@@ -173,11 +187,20 @@ static BOOL MSDEnabled(void) { return MSP.enabled && [MSP boolForKey:@"discordEn
     if (!self.currentState) return;
     if (!MSDEnabled()) { [self sleep]; return; }
     if ([self.currentState[@"musicIsPlaying"] boolValue]) {
+        self.graceUntil = 0;
+        self.stopGeneration++;
         [self setAwake];
         [self jsonSender];
     } else {
-        [self jsonSender];         // clears the status
-        [self setAsleepTimer];     // and signs off after 5 minutes of nothing playing
+        // Between two songs Music briefly reports "nothing playing": only clear the status if it stays
+        // that way for 4 s, so the next song simply replaces the last one.
+        NSUInteger gen = ++self.stopGeneration;
+        if (!self.graceUntil) self.graceUntil = CFAbsoluteTimeGetCurrent() + 4;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.1 * NSEC_PER_SEC)), self.q, ^{
+            if (gen != self.stopGeneration || [self.currentState[@"musicIsPlaying"] boolValue]) return;
+            [self jsonSender];         // clears the status
+            [self setAsleepTimer];     // and signs off after 5 minutes of nothing playing
+        });
     }
 }
 
@@ -212,13 +235,29 @@ static BOOL MSDEnabled(void) { return MSP.enabled && [MSP boolForKey:@"discordEn
 
 - (void)jsonSender {
     if (self.state != DCConnected) return;
-    if (self.cooldownActive) { self.pendingUpdate = YES; return; }
-    NSDictionary *activity = [self.currentState[@"musicIsPlaying"] boolValue] ? [self generateValidActivityJson] : nil;
+    BOOL playing = [self.currentState[@"musicIsPlaying"] boolValue];
+    if (!playing && CFAbsoluteTimeGetCurrent() < self.graceUntil) return;   // maybe just between songs
+    // Hold the first status (up to 4 s) until Apple's Music icon is ready, so Discord never shows the app's own icon.
+    if (playing && !self.musicIcon) {
+        if (!self.iconWaitStart) {
+            self.iconWaitStart = CFAbsoluteTimeGetCurrent();
+            [self loadMusicIcon];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4 * NSEC_PER_SEC)), self.q, ^{ [self jsonSender]; });
+        }
+        if (CFAbsoluteTimeGetCurrent() - self.iconWaitStart < 4) return;
+    }
+    NSString *song = playing ? self.currentState[@"metadata"][@"title"] : nil;
+    BOOL newSong = playing && ![song ?: @"" isEqualToString:self.lastSentSong ?: @""];
+    // The 5.5 s cooldown (iPresence's) is for small updates; a new song goes out right away.
+    if (self.cooldownActive && !(newSong && CFAbsoluteTimeGetCurrent() - self.lastSendTime > 1.5)) { self.pendingUpdate = YES; return; }
+    NSDictionary *activity = playing ? [self generateValidActivityJson] : nil;
     NSDictionary *presence = @{@"since": NSNull.null, @"activities": activity ? @[activity] : NSNull.null, @"status": @"idle", @"afk": @NO};
     NSData *d = [NSJSONSerialization dataWithJSONObject:presence options:NSJSONWritingSortedKeys error:nil];
     NSString *json = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
     if ([json isEqualToString:self.lastSent]) return;
     self.lastSent = json;
+    self.lastSentSong = song;
+    self.lastSendTime = CFAbsoluteTimeGetCurrent();
     self.pendingUpdate = NO;
     [self startSenderCooldown];
     [self sendJSON:@{@"op": @3, @"d": presence}];
@@ -446,6 +485,7 @@ static BOOL MSDEnabled(void) { return MSP.enabled && [MSP boolForKey:@"discordEn
             if (!asset) return;
             self.musicIcon = asset;
             self.musicIconApp = forApp;
+            [@{@"asset": asset, @"app": forApp, @"at": @(NSDate.date.timeIntervalSince1970)} writeToFile:MSDIconCachePath() atomically:YES];
             self.lastSent = nil;
             [self jsonSender];
         }];
