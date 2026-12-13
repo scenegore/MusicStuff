@@ -21,7 +21,7 @@ OUT = os.path.join(ROOT, "packages")
 
 PACKAGE = "com.musicstuff.tweak"
 NAME = "MusicStuff"
-VERSION = "2.2.6"
+VERSION = "2.2.7"
 MIN_IOS = "15.0"
 ARCHS = ["arm64", "arm64e"]
 TAILDROP_DEVICE = "505"

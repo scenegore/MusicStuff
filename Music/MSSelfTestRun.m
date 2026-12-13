@@ -66,21 +66,28 @@ static UIView *FindView(UIView *root, BOOL (^match)(UIView *v)) {
 }
 
 // Runs Music's own tap handler on the mini player, the one a real tap triggers (ours, named MS…, skipped).
+static NSString *gTapUsed;
 static BOOL FireMusicTap(UIView *root) {
+    gTapUsed = nil;
     NSMutableArray *st = [NSMutableArray arrayWithObject:root];
     while (st.count) {
         UIView *v = st.firstObject; [st removeObjectAtIndex:0];
         for (UIGestureRecognizer *gr in v.gestureRecognizers) {
             if (![gr isKindOfClass:UITapGestureRecognizer.class] || !gr.enabled) continue;
+            if (((UITapGestureRecognizer *)gr).numberOfTapsRequired != 1) continue;   // not double-tap gestures
             NSArray *targets = nil;
             @try { targets = [gr valueForKey:@"_targets"]; } @catch (__unused NSException *e) {}
             for (id t in targets) {
                 id target = nil;
                 @try { target = [t valueForKey:@"_target"]; } @catch (__unused NSException *e) {}
                 Ivar iv = class_getInstanceVariable([t class], "_action");
-                if (!target || !iv || [NSStringFromClass([target class]) hasPrefix:@"MS"]) continue;
+                if (!target || !iv) continue;
+                // Only Music's own handler (its code lives in MusicApplication), not ours or UIKit's.
+                const char *img = class_getImageName([target class]);
+                if (!img || !strstr(img, "MusicApplication")) continue;
                 SEL action = *(SEL *)((uint8_t *)(__bridge void *)t + ivar_getOffset(iv));
                 if (!action || ![target respondsToSelector:action]) continue;
+                gTapUsed = [NSString stringWithFormat:@"%@ -%@", NSStringFromClass([target class]), NSStringFromSelector(action)];
                 ((void (*)(id, SEL, id))objc_msgSend)(target, action, gr);
                 return YES;
             }
@@ -166,7 +173,7 @@ static NSArray<NSArray *> *Steps(void) {
             UIViewController *top = Top();
             BOOL showing = [MSNowPlaying isNowPlayingController:top] || [NSStringFromClass(top.class) containsString:@"NowPlaying"];
             Line(showing ? @"PASS" : @"FAIL", @"Open Now Playing", showing ? NSStringFromClass(top.class)
-                 : tapped ? @"Music's mini player tap ran but Now Playing didn't open" : @"no tap handler found on the mini player");
+                 : tapped ? [NSString stringWithFormat:@"ran Music's mini player tap (%@) but Now Playing didn't open", gTapUsed] : @"no Music tap handler found on the mini player");
             if (!showing) { next(); return; }
             After(3.0, ^{   // let lyrics, glass, sleep timer etc. attach and report
                 [top dismissViewControllerAnimated:YES completion:nil];
