@@ -67,6 +67,25 @@ static UIView *FindView(UIView *root, BOOL (^match)(UIView *v)) {
 
 // Runs Music's own tap handler on the mini player, the one a real tap triggers (ours, named MS…, skipped).
 static NSString *gTapUsed;
+static UIGestureRecognizerState MSEndedState(id self, SEL _cmd) { return UIGestureRecognizerStateEnded; }
+
+// Music's handler checks that the tap finished (state == ended). For this one call only, the gesture
+// reports "ended": a throwaway subclass of its class, swapped in and straight back out.
+static void CallAsEndedTap(UIGestureRecognizer *gr, id target, SEL action) {
+    Class orig = object_getClass(gr);
+    NSString *name = [@"MSSelfTestEnded_" stringByAppendingString:NSStringFromClass(orig)];
+    Class sub = NSClassFromString(name);
+    if (!sub) {
+        sub = objc_allocateClassPair(orig, name.UTF8String, 0);
+        if (sub) {
+            class_addMethod(sub, @selector(state), (IMP)MSEndedState, "q@:");
+            objc_registerClassPair(sub);
+        }
+    }
+    if (sub) object_setClass(gr, sub);
+    @try { ((void (*)(id, SEL, id))objc_msgSend)(target, action, gr); } @catch (__unused NSException *e) {}
+    if (sub) object_setClass(gr, orig);
+}
 static BOOL FireMusicTap(UIView *root) {
     gTapUsed = nil;
     NSMutableArray *st = [NSMutableArray arrayWithObject:root];
@@ -88,7 +107,7 @@ static BOOL FireMusicTap(UIView *root) {
                 SEL action = *(SEL *)((uint8_t *)(__bridge void *)t + ivar_getOffset(iv));
                 if (!action || ![target respondsToSelector:action]) continue;
                 gTapUsed = [NSString stringWithFormat:@"%@ -%@", NSStringFromClass([target class]), NSStringFromSelector(action)];
-                ((void (*)(id, SEL, id))objc_msgSend)(target, action, gr);
+                CallAsEndedTap(gr, target, action);
                 return YES;
             }
         }
