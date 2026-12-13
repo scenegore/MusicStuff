@@ -1,0 +1,7 @@
+# Build output
+.build/
+packages/
+*.deb
+*.dylib
+*.dSYM/
+.DS_Store

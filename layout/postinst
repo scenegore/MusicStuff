@@ -1,0 +1,12 @@
+#!/bin/sh
+# Register the importer app with the home screen / share sheet.
+for U in /var/jb/usr/bin/uicache /usr/bin/uicache; do
+  if [ -x "$U" ]; then "$U" -p /var/jb/Applications/MusicStuffImporter.app >/dev/null 2>&1 || true; break; fi
+done
+# Settings files live here; Settings and SpringBoard both write it.
+mkdir -p /var/jb/var/mobile/Library/MusicStuff && chown mobile:mobile /var/jb/var/mobile/Library/MusicStuff 2>/dev/null
+# Restart the processes MusicStuff loads into.
+for K in /var/jb/usr/bin/killall /usr/bin/killall; do
+  if [ -x "$K" ]; then "$K" -9 MediaRemoteUI Music Preferences Podcasts Spotify YouTube YouTubeMusic SoundCloud >/dev/null 2>&1 || true; break; fi
+done
+exit 0
