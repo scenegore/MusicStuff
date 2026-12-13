@@ -117,6 +117,8 @@ static void hook_control_setEnabled(UIControl *self, SEL _cmd, BOOL enabled) {
 @property (nonatomic, strong) UIButton *sleepButton;
 @property (nonatomic, strong) UIButton *speedButton;
 @property (nonatomic, weak) UIImageView *coverView;
+@property (nonatomic) NSInteger coverRetries;
+@property (nonatomic) CFAbsoluteTime coverLastMiss;
 @property (nonatomic, weak) UIPanGestureRecognizer *artPan;
 @property (nonatomic, strong) MSGlassView *glassBar;
 @property (nonatomic, weak) UIView *dragView;                 // cover (or its wrapper) being dragged
@@ -758,7 +760,19 @@ static BOOL MSHasContent(UIView *v, int depth) {
     UIImageView *cover = self.coverView;
     if (!cover.window) {
         cover = self.coverView = [self findCover];
-        MSFeatureReport(@"Cover shape", cover != nil, cover ? NSStringFromClass(cover.class) : @"Couldn't find the artwork in the player");
+        if (!cover && CFAbsoluteTimeGetCurrent() - self.coverLastMiss > 3) self.coverRetries = 0;   // a new opening: retry again
+        if (!cover) self.coverLastMiss = CFAbsoluteTimeGetCurrent();
+        if (cover) { self.coverRetries = 0; MSFeatureReport(@"Cover shape", YES, NSStringFromClass(cover.class)); }
+        else if (self.coverRetries < 15) {
+            // Right after opening, the cover isn't laid out yet and Music may not lay out again: look again shortly.
+            self.coverRetries++;
+            __weak typeof(self) weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (weakSelf.controller.view.window) [weakSelf layoutTick];
+            });
+        } else {
+            MSFeatureReport(@"Cover shape", NO, @"Couldn't find the artwork in the player");
+        }
     }
     if (!cover) return;
     CGFloat side = MIN(cover.bounds.size.width, cover.bounds.size.height);
