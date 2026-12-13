@@ -109,10 +109,11 @@ static NSArray<NSArray *> *Steps(void) {
         static void (^visit)(void);   // kept alive until the walk ends
         visit = ^{
             if (i >= count) {
-                visit = nil;
                 t.selectedIndex = start;
                 Line(@"PASS", @"Tabs", [NSString stringWithFormat:@"opened all %lu tabs", (unsigned long)count]);
                 After(1.0, next);
+                // Last: this releases the block that is running right now, so nothing it holds may be used after.
+                dispatch_async(dispatch_get_main_queue(), ^{ visit = nil; });
                 return;
             }
             t.selectedIndex = i;
@@ -129,7 +130,7 @@ static NSArray<NSArray *> *Steps(void) {
         UIWindow *w = KeyWindow();
         UIView *mini = FindView(w, ^BOOL(UIView *v) {
             NSString *n = NSStringFromClass(v.class);
-            return [n containsString:@"MiniPlayer"] && !v.hidden && v.alpha > 0.05 && v.window && v.bounds.size.height > 30;
+            return ([n containsString:@"MiniPlayer"] || [n containsString:@"PaletteContainerView"]) && !v.hidden && v.alpha > 0.05 && v.window && v.bounds.size.height > 30;
         });
         if (!mini) { Line(@"INFO", @"Now Playing", @"no mini player (play a song before testing to cover Now Playing)"); next(); return; }
         BOOL opened = [mini accessibilityActivate];
@@ -174,7 +175,9 @@ static NSArray<NSArray *> *Steps(void) {
             Line(v & 4 ? @"PASS" : @"INFO", @"SpringBoard sees the song", v & 4 ? @"yes" : @"nothing playing");
             if (MSP.lsLyrics) Line(v & 16 ? @"PASS" : @"INFO", @"Lock screen lyrics file", v & 16 ? @"synced lyrics loaded for this song" : @"no synced lyrics for this song (or nothing playing)");
             if ([MSP boolForKey:@"discordEnabled"] && [MSP stringForKey:@"discordToken"].length)
-                Line(v & 8 ? @"PASS" : @"FAIL", @"Discord connection", v & 8 ? @"connected" : @"not connected (needs a song playing; see the lock screen report's Discord line)");
+                Line(v & 8 ? @"PASS" : (v & 4) ? @"FAIL" : @"INFO", @"Discord connection",
+                     v & 8 ? @"connected" : (v & 4) ? @"not connected while a song plays (see the lock screen report's Discord line)"
+                                                    : @"signed off because nothing is playing (like iPresence); play a song to test it");
             next();
         });
     }]];
@@ -276,8 +279,8 @@ static void ShowReport(void) {
     static void (^show)(void);   // kept alive until shown
     show = ^{
         UIViewController *top = Top();
-        if (!top || !Tabs()) { if (++tries < 20) After(0.5, ^{ if (show) show(); }); else show = nil; return; }
-        show = nil;
+        if (!top || !Tabs()) { if (++tries < 20) After(0.5, ^{ if (show) show(); }); else dispatch_async(dispatch_get_main_queue(), ^{ show = nil; }); return; }
+        dispatch_async(dispatch_get_main_queue(), ^{ show = nil; });
         MSDiagnosticsController *d = [MSDiagnosticsController new];
         d.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone target:d action:@selector(ms_close)];
         UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:d];

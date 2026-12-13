@@ -6,7 +6,7 @@
 #import <dlfcn.h>
 #import <notify.h>
 
-#define MS_VERSION          @"2.2.4"
+#define MS_VERSION          @"2.2.5"
 #define MS_PREFS_CHANGED    "com.musicstuff.prefs/changed"
 #define MS_RESTART_MUSIC    "com.musicstuff/restart-music"     // SpringBoard kills Music and opens it again
 #define MS_MUSIC_BUNDLE     @"com.apple.Music"

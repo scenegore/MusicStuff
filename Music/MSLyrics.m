@@ -302,7 +302,8 @@ void MSForgetSpringBoardSong(void);
     double duration = [song[@"duration"] doubleValue];
     [MSLyrics loadForItem:item completion:^(NSArray<MSLyricLine *> *lines, BOOL synced, NSString *source) {
         if (gen != self.generation) return;
-        MSFeatureReport(@"Stored lyrics", lines.count > 0,
+        // A song without stored lyrics isn't a problem (online lyrics take over): the lookup worked either way.
+        MSFeatureReport(@"Stored lyrics", YES,
                         lines.count ? [NSString stringWithFormat:@"%@ lyrics from the %@", synced ? @"Synced" : @"Plain", source]
                                     : (item ? @"No lyrics stored in this song's file or library entry" : @"Song not in the library (or not found yet)"));
         if (lines.count) { [self finish:lines synced:synced source:source]; return; }

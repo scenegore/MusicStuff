@@ -80,10 +80,20 @@ static UIImage *MSIconTile(NSString *symbol, UIColor *color, CGFloat size) {
         UIImage *logo = [UIImage imageWithData:[[NSData alloc] initWithBase64EncodedString:kMSLogoPNGBase64 options:0] scale:3];
         // The picture is already round (transparent corners), so no clipping at all, and a plain view, not
         // a UIImageView: Music's artwork styling rounds image views' corners, which cut it into a lens shape.
+        // App-icon style: a rounded square with the turntable filling it.
         UIView *disc = [UIView new];
-        disc.layer.contents = (__bridge id)logo.CGImage;
-        disc.layer.contentsGravity = kCAGravityResizeAspect;
-        disc.layer.contentsScale = logo.scale;
+        disc.backgroundColor = [UIColor colorWithWhite:0.11 alpha:1];
+        disc.layer.cornerRadius = 14;
+        disc.layer.cornerCurve = kCACornerCurveContinuous;
+        disc.layer.masksToBounds = YES;
+        disc.layer.borderWidth = 0.5;
+        disc.layer.borderColor = [UIColor colorWithWhite:1 alpha:0.12].CGColor;
+        CALayer *art = [CALayer layer];
+        art.contents = (__bridge id)logo.CGImage;
+        art.contentsGravity = kCAGravityResizeAspect;
+        art.contentsScale = logo.scale;
+        art.frame = CGRectMake(-4, -4, 70, 70);   // the disc nearly fills the 62 pt square, corners show the dark tile
+        [disc.layer addSublayer:art];
         disc.translatesAutoresizingMaskIntoConstraints = NO;
         [card addSubview:disc];
 
