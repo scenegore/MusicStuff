@@ -1,9 +1,40 @@
-# MusicStuff
+<p align="center">
+  <img src="Prefs/Resources/icon@3x.png" width="72" alt="">
+</p>
 
-A jailbreak tweak that restyles and extends the Apple Music app, its lock screen player and Control Center.
+<h1 align="center">MusicStuff</h1>
 
-**Made for iOS 16, rootless (Dopamine), arm64/arm64e.** Other iOS versions aren't tested; Feature Check
-(below) shows what works on yours.
+<p align="center">
+  Apple Music, reimagined: a jailbreak tweak that restyles and extends the Music app,<br>
+  its lock screen player and Control Center.
+</p>
+
+<p align="center">
+  <a href="https://scenegore.github.io/repo/sileo.html"><img src="https://img.shields.io/badge/Add%20to-Sileo-FA2D48?style=for-the-badge" alt="Add to Sileo"></a>
+  <a href="https://scenegore.github.io/repo/zebra.html"><img src="https://img.shields.io/badge/Add%20to-Zebra-1C1C1E?style=for-the-badge" alt="Add to Zebra"></a>
+  <a href="https://github.com/scenegore/MusicStuff/releases/latest"><img src="https://img.shields.io/github/v/release/scenegore/MusicStuff?style=for-the-badge&color=2C2C2E&label=release" alt="Latest release"></a>
+</p>
+
+<p align="center">
+  <b>iOS 16 · rootless (Dopamine) · arm64 / arm64e</b>
+</p>
+
+<table align="center">
+  <tr>
+    <td><img src="docs/screenshots/library.png" width="190" alt="Library with the glass tab bar"></td>
+    <td><img src="docs/screenshots/now-playing.png" width="190" alt="Glass Now Playing"></td>
+    <td><img src="docs/screenshots/settings.png" width="190" alt="Settings"></td>
+    <td><img src="docs/screenshots/radio.png" width="190" alt="Radio"></td>
+  </tr>
+  <tr align="center">
+    <td>Library, glass tab bar</td>
+    <td>Glass Now Playing</td>
+    <td>Settings</td>
+    <td>Radio</td>
+  </tr>
+</table>
+
+Other iOS versions aren't tested; Feature Check (below) shows what works on yours.
 
 ## Features
 
@@ -31,9 +62,16 @@ A jailbreak tweak that restyles and extends the Apple Music app, its lock screen
 
 ## Install
 
-Grab the `.deb` from Releases and install it with Sileo or Zebra (not plain `dpkg`: it needs
-[libSandy](https://github.com/opa334/libSandy), which the package manager installs for you).
-Then respring.
+Add the repo to your package manager and install **MusicStuff**:
+
+```
+https://scenegore.github.io/repo/
+```
+
+Tap **Add to Sileo** above on your iPhone, or add the URL in Sileo / Zebra → Sources. You can also
+grab the `.deb` from [Releases](https://github.com/scenegore/MusicStuff/releases) and open it in
+Sileo or Zebra (not plain `dpkg`: it needs [libSandy](https://github.com/opa334/libSandy), which the
+package manager installs for you). Then respring.
 
 ## Build
 
