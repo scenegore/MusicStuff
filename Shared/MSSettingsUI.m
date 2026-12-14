@@ -782,7 +782,7 @@ typedef NS_ENUM(NSInteger, MSHomeSection) { MSHomeStats, MSHomePages, MSHomeTool
 
 // Sections: 0 actions, 1 last full test, 2 in Music, 3 lock screen.
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return s == 0 ? 2 : s == 1 ? 1 : s == 2 ? MAX(self.reports.count, 1) : 1; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return s == 0 ? (MS_DEV_TOOLS ? 4 : 2) : s == 1 ? 1 : s == 2 ? MAX(self.reports.count, 1) : 1; }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 0 ? nil : s == 1 ? @"Last Full Test" : s == 2 ? @"In Music" : @"Lock Screen"; }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
     if (s == 1) return @"Test Everything saves your settings, turns every feature on, restarts Music and tests each part: every tab, Now Playing, Up Next, lyrics, the lock screen, Discord and Last.fm. Then it puts your settings back exactly as they were, restarts Music and shows this report. Play a song first so the song features get tested too. Tap the report to share it.";
@@ -796,6 +796,20 @@ typedef NS_ENUM(NSInteger, MSHomeSection) { MSHomeStats, MSHomePages, MSHomeTool
     c.detailTextLabel.numberOfLines = 0;
     c.detailTextLabel.textColor = UIColor.secondaryLabelColor;
     c.selectionStyle = UITableViewCellSelectionStyleNone;
+#if MS_DEV_TOOLS
+    if (ip.section == 0 && ip.row >= 2) {   // testing builds only
+        BOOL take = ip.row == 2;
+        NSUInteger n = MSShotsFiles().count;
+        c.textLabel.text = take ? @"Take Screenshots" : [NSString stringWithFormat:@"Share Screenshots (%lu)", (unsigned long)n];
+        c.detailTextLabel.text = take ? @"Testing build only: Music restarts and photographs each screen, Now Playing and Reachability; the lock screen one is taken the next time you wake it with music playing." : nil;
+        c.textLabel.textColor = MSBrand();
+        c.textLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        c.imageView.image = [UIImage systemImageNamed:take ? @"camera.viewfinder" : @"photo.on.rectangle"];
+        c.imageView.tintColor = MSBrand();
+        c.selectionStyle = UITableViewCellSelectionStyleDefault;
+        return c;
+    }
+#endif
     if (ip.section == 0 && ip.row == 1) {
         c.textLabel.text = MSSelfTestState() ? @"Test running…" : @"Test Everything";
         c.textLabel.textColor = MSBrand();
@@ -846,6 +860,24 @@ typedef NS_ENUM(NSInteger, MSHomeSection) { MSHomeStats, MSHomePages, MSHomeTool
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
     [tv deselectRowAtIndexPath:ip animated:YES];
+#if MS_DEV_TOOLS
+    if (ip.section == 0 && ip.row == 2) {
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Take Screenshots?"
+            message:@"Music restarts, presses play and goes through each tab, Now Playing and Reachability by itself (about 30 seconds, don't touch it)." preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+        [a addAction:[UIAlertAction actionWithTitle:@"Start" style:UIAlertActionStyleDefault handler:^(UIAlertAction *x) { MSShotsStart(); }]];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+    if (ip.section == 0 && ip.row == 3) {
+        NSArray *files = MSShotsFiles();
+        if (!files.count) { [MSToast show:@"No screenshots yet" symbol:@"photo"]; return; }
+        UIActivityViewController *a = [[UIActivityViewController alloc] initWithActivityItems:files applicationActivities:nil];
+        a.popoverPresentationController.sourceView = [tv cellForRowAtIndexPath:ip];
+        [self presentViewController:a animated:YES completion:nil];
+        return;
+    }
+#endif
     if (ip.section == 0 && ip.row == 1) { [self askToTest]; return; }
     if (ip.section == 0) { [self shareReport:[tv cellForRowAtIndexPath:ip]]; return; }
     if (ip.section == 1 && self.testReport.length) {

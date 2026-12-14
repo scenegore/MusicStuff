@@ -1148,6 +1148,9 @@ __attribute__((constructor)) static void MSMusicInit(void) {
             [MSNowPlaying setup];
             MSAfter(2, ^{ [MSNowPlaying restoreModes]; });
             MSSelfTestOnLaunch(NO);
+#if MS_DEV_TOOLS
+            MSShotsOnLaunch();
+#endif
         }];
 
         Class C = UIColor.class;

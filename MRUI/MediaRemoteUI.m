@@ -28,7 +28,7 @@ static BOOL MSRHas(NSString *s, NSArray<NSString *> *needles) {
 
 #pragma mark - Settings from SpringBoard
 
-static struct { BOOL received, enabled, glass, hideAirPlay, hideVolume, swipe, noBigArt; } gCfg;
+static struct { BOOL received, enabled, glass, hideAirPlay, hideVolume, swipe, noBigArt, hideTimes, hideProgress, hideViz, hideHeadphones, hidePrev, hideNext, compact, hideControls; } gCfg;
 
 static void MSRLoadSettings(void) {
     uint64_t flags = MSLSGetState(MSLS_FLAGS);
@@ -39,6 +39,14 @@ static void MSRLoadSettings(void) {
     gCfg.hideVolume = (flags & MSLSFlagHideVolume) != 0;
     gCfg.swipe = (flags & MSLSFlagSwipe) != 0;
     gCfg.noBigArt = (flags & MSLSFlagNoBigArt) != 0;
+    gCfg.hideTimes = (flags & MSLSFlagHideTimes) != 0;
+    gCfg.hideProgress = (flags & MSLSFlagHideProgress) != 0;
+    gCfg.hideViz = (flags & MSLSFlagHideViz) != 0;
+    gCfg.hideHeadphones = (flags & MSLSFlagHideHeadphones) != 0;
+    gCfg.hidePrev = (flags & MSLSFlagHidePrev) != 0;
+    gCfg.hideNext = (flags & MSLSFlagHideNext) != 0;
+    gCfg.compact = (flags & MSLSFlagCompact) != 0;
+    gCfg.hideControls = (flags & MSLSFlagHideControls) != 0;
 }
 
 #pragma mark - Now playing title (to find the song name label)
@@ -488,6 +496,7 @@ static uint64_t gStatus;
 @end
 
 static __weak MSRGlassCard *gGlassCard;
+static CGFloat gCardCut;   // how much shorter the card is (rows taken away)
 
 static void MSRGlassRefreshColors(void) { [gGlassCard applyPalette:gPalette]; }
 
@@ -511,16 +520,36 @@ static void MSRApplyGlass(UIWindow *w, UIView *nameBlock) {
     for (UIView *v = nameBlock; v && v != w; v = v.superview) if (v.layer.cornerRadius > r && v.bounds.size.width > host.bounds.size.width * 0.8) r = v.layer.cornerRadius;
     if (w.layer.cornerRadius > r) r = w.layer.cornerRadius;
     card.radius = r > 4 ? r : 24;
-    card.frame = host.bounds;
+    CGRect cb = host.bounds;
+    cb.size.height -= gCardCut;
+    card.frame = cb;
     gGlassCard = card;
     gStatus |= MSRStatusTinted;
 }
 
 #pragma mark - Scan
 
+// Hiding remembers the alpha the system wants (the setAlpha hook keeps it up to date while hidden),
+// so showing again restores exactly that, not alpha 1: forcing 1 made views the system keeps
+// invisible (the lock screen's volume slider) appear on top of the buttons.
 static void MSRSetHidden(UIView *v, BOOL hide) {
-    if (hide) { objc_setAssociatedObject(v, kHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); v.alpha = 0; v.userInteractionEnabled = NO; }
-    else if (objc_getAssociatedObject(v, kHiddenKey)) { objc_setAssociatedObject(v, kHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); v.alpha = 1; v.userInteractionEnabled = YES; }
+    NSArray *saved = objc_getAssociatedObject(v, kHiddenKey);
+    if (hide) {
+        if (saved) return;
+        objc_setAssociatedObject(v, kHiddenKey, @[@(v.alpha), @(v.userInteractionEnabled)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        v.alpha = 0; v.userInteractionEnabled = NO;
+    } else if (saved) {
+        objc_setAssociatedObject(v, kHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        v.alpha = [saved[0] doubleValue]; v.userInteractionEnabled = [saved[1] boolValue];
+    }
+}
+
+// For parts that are always visible normally (times, progress, buttons, visualizer): showing them
+// again means fully visible, even if iOS faded them out while they were hidden.
+static void MSRShowable(UIView *v, BOOL hide) {
+    NSArray *saved = objc_getAssociatedObject(v, kHiddenKey);
+    MSRSetHidden(v, hide);
+    if (!hide && saved && [saved[0] doubleValue] < 0.01) v.alpha = 1;
 }
 
 static UIView *MSRCommonAncestor(UIView *a, UIView *b) {
@@ -529,11 +558,350 @@ static UIView *MSRCommonAncestor(UIView *a, UIView *b) {
 }
 
 
+#pragma mark - Widget layout and hiding
+
+static NSHashTable<UIView *> *gMovedViews;   // views the widget layout moved, put back every scan
+
+// Moving views: transforms didn't survive, because iOS lays these rows out by setting their frames,
+// and a frame set on a transformed view cancels the move. So the center is moved instead, and put
+// back on top of iOS's position after each of its layouts.
+static const void *kMoveKey = &kMoveKey;      // @[offset, base center, applied center]
+static void MSRMove(UIView *v, CGFloat dx, CGFloat dy) {
+    NSArray *m = objc_getAssociatedObject(v, kMoveKey);
+    CGPoint base = v.center;
+    if (m && CGPointEqualToPoint([m[2] CGPointValue], v.center)) base = [m[1] CGPointValue];
+    CGPoint to = CGPointMake(base.x + dx, base.y + dy);
+    objc_setAssociatedObject(v, kMoveKey, @[[NSValue valueWithCGPoint:CGPointMake(dx, dy)], [NSValue valueWithCGPoint:base], [NSValue valueWithCGPoint:to]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    v.center = to;
+    [gMovedViews addObject:v];
+}
+static void MSRUnmove(UIView *v) {
+    NSArray *m = objc_getAssociatedObject(v, kMoveKey);
+    if (!m) return;
+    if (CGPointEqualToPoint([m[2] CGPointValue], v.center)) v.center = [m[1] CGPointValue];
+    objc_setAssociatedObject(v, kMoveKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+// After iOS lays out a view, its moved children go back to where we put them.
+static void MSRReapplyMoves(UIView *parent) {
+    for (UIView *v in gMovedViews.allObjects) {
+        if (v.superview != parent) continue;
+        NSArray *m = objc_getAssociatedObject(v, kMoveKey);
+        if (!m || CGPointEqualToPoint([m[2] CGPointValue], v.center)) continue;
+        CGPoint off = [m[0] CGPointValue];
+        MSRMove(v, off.x, off.y);
+    }
+}
+static void (*orig_mru_layout)(UIView *, SEL), (*orig_mru_layout2)(UIView *, SEL);
+static void hook_mru_layout2(UIView *self, SEL _cmd) {
+    orig_mru_layout2(self, _cmd);
+    if (gMovedViews.count) MSRReapplyMoves(self);
+}
+static void hook_mru_layout(UIView *self, SEL _cmd) {
+    orig_mru_layout(self, _cmd);
+    if (gMovedViews.count) MSRReapplyMoves(self);
+}
+static NSString *gLayoutSummary;   // what the last scan found, for the report
+
+static BOOL MSRIsTimeText(NSString *t) {
+    static NSRegularExpression *re;
+    if (!re) re = [NSRegularExpression regularExpressionWithPattern:@"^[-−–]?\\d{1,2}:\\d{2}(:\\d{2})?$" options:0 error:nil];
+    // The remaining time starts with an invisible left-to-right mark (U+200E).
+    t = [[t stringByReplacingOccurrencesOfString:@"\u200E" withString:@""] stringByReplacingOccurrencesOfString:@"\u200F" withString:@""];
+    t = [t stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+    return t.length && [re firstMatchInString:t options:0 range:NSMakeRange(0, t.length)] != nil;
+}
+
+static BOOL MSRUnder(UIView *v, NSArray<NSString *> *needles) {
+    for (UIView *a = v; a; a = a.superview) if (MSRHas(NSStringFromClass(a.class).lowercaseString, needles)) return YES;
+    return NO;
+}
+
+static BOOL MSRHasAncestorIn(UIView *v, NSArray<UIView *> *list) {
+    for (UIView *a = v.superview; a; a = a.superview) if ([list containsObject:a]) return YES;
+    return NO;
+}
+
+// How much shorter the card should be (the hidden time row), and the player's view controller sizing.
+static CGFloat gCollapse, gAppliedCollapse;
+static const void *kAskedSizeKey = &kAskedSizeKey;
+static void (*orig_vc_setPreferred)(UIViewController *, SEL, CGSize);
+static void hook_vc_setPreferred(UIViewController *self, SEL _cmd, CGSize size) {
+    objc_setAssociatedObject(self, kAskedSizeKey, [NSValue valueWithCGSize:size], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (size.height > gCollapse + 40) size.height -= gCollapse;
+    orig_vc_setPreferred(self, _cmd, size);
+}
+static NSString *gCardInfo = @"-";
+static void MSRApplyCardHeight(UIView *inside) {
+    UIViewController *vc = nil;
+    for (UIResponder *r = inside; r; r = r.nextResponder) {
+        if ([r isKindOfClass:UIViewController.class] && [NSStringFromClass(r.class) hasPrefix:@"MRU"]) vc = (UIViewController *)r;
+    }
+    if (!vc) { gCardInfo = @"no player view controller"; return; }
+    static NSMutableSet *hooked;
+    if (!hooked) hooked = [NSMutableSet set];
+    // Hook every MRU… controller class up the chain: whichever one SpringBoard listens to.
+    for (UIResponder *r = inside; r; r = r.nextResponder) {
+        if (![r isKindOfClass:UIViewController.class] || ![NSStringFromClass(r.class) hasPrefix:@"MRU"]) continue;
+        NSString *cn = NSStringFromClass(r.class);
+        if ([hooked containsObject:cn]) continue;
+        [hooked addObject:cn];
+        IMP dummy;
+        if (!orig_vc_setPreferred) MSHook(r.class, @selector(setPreferredContentSize:), (IMP)hook_vc_setPreferred, (IMP *)&orig_vc_setPreferred);
+        else if (class_getMethodImplementation(r.class, @selector(setPreferredContentSize:)) != (IMP)hook_vc_setPreferred)
+            MSHook(r.class, @selector(setPreferredContentSize:), (IMP)hook_vc_setPreferred, &dummy);
+    }
+    gCardInfo = [NSString stringWithFormat:@"%@ preferred %@, shorter by %.0f", NSStringFromClass(vc.class), NSStringFromCGSize(vc.preferredContentSize), gCollapse];
+    if (fabs(gAppliedCollapse - gCollapse) < 0.5) return;
+    gAppliedCollapse = gCollapse;
+    for (UIResponder *r = inside; r; r = r.nextResponder) {
+        if (![r isKindOfClass:UIViewController.class] || ![NSStringFromClass(r.class) hasPrefix:@"MRU"]) continue;
+        UIViewController *c = (UIViewController *)r;
+        NSValue *asked = objc_getAssociatedObject(c, kAskedSizeKey);
+        CGSize base = asked ? asked.CGSizeValue : c.preferredContentSize;
+        if (!asked) objc_setAssociatedObject(c, kAskedSizeKey, [NSValue valueWithCGSize:base], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (base.height > 0) c.preferredContentSize = base;   // goes through the hook: minus gCollapse
+    }
+}
+
+// Cuts a view off at `width` (0 = not cut). Used to stop the song name before the compact buttons.
+static const void *kClipKey = &kClipKey;
+static void MSRClipWidth(UIView *v, CGFloat width) {
+    CALayer *m = objc_getAssociatedObject(v, kClipKey);
+    if (width <= 0) { if (m) { if (v.layer.mask == m) v.layer.mask = nil; objc_setAssociatedObject(v, kClipKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); } return; }
+    if (!m) { m = [CALayer layer]; m.backgroundColor = UIColor.blackColor.CGColor; objc_setAssociatedObject(v, kClipKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    [CATransaction begin]; [CATransaction setDisableActions:YES];
+    m.frame = CGRectMake(-60, -60, width + 60, v.bounds.size.height + 120);
+    [CATransaction commit];
+    v.layer.mask = m;
+}
+
+static void MSRCustomize(UIWindow *w, UIView *nameBlock, NSArray<UIView *> *routeViews) {
+    if (!nameBlock) return;   // not the player's window
+    if (!gMovedViews) gMovedViews = [NSHashTable weakObjectsHashTable];
+    for (UIView *v in gMovedViews.allObjects) MSRUnmove(v);
+    [gMovedViews removeAllObjects];
+
+    BOOL on = gCfg.enabled;
+    CGRect nameRect = [nameBlock convertRect:nameBlock.bounds toView:w];
+    NSMutableArray<UIView *> *times = [NSMutableArray array], *bars = [NSMutableArray array], *viz = [NSMutableArray array], *controls = [NSMutableArray array];
+    NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
+    NSUInteger visited = 0;
+    while (stack.count && visited++ < 5000) {
+        UIView *v = stack.lastObject; [stack removeLastObject];
+        NSString *n = NSStringFromClass(v.class);
+        if ([n hasPrefix:@"MSR"] || v == gTrack) continue;   // ours
+        BOOL ours = objc_getAssociatedObject(v, kHiddenKey) != nil;
+        if (v.hidden && !ours) continue;
+        [stack addObjectsFromArray:v.subviews];
+        n = n.lowercaseString;
+        CGSize sz = v.bounds.size;
+        if ([v isKindOfClass:UILabel.class]) {
+            if (MSRIsTimeText(((UILabel *)v).text)) [times addObject:v];
+            continue;
+        }
+        if (MSRHas(n, @[@"waveform", @"visualizer", @"audiolevel", @"levelmeter"])) { [viz addObject:v]; continue; }
+        if (([v isKindOfClass:UISlider.class] || MSRHas(n, @[@"slider", @"scrubber", @"progress", @"timecontrol", @"elapsedtrack"])) &&
+            sz.width > 60 && !MSRUnder(v, @[@"volume"])) { [bars addObject:v]; continue; }
+        if ([v isKindOfClass:UIControl.class] && sz.width >= 20 && sz.width <= 120 && sz.height >= 20 && sz.height <= 120 &&
+            ![v isDescendantOfView:nameBlock] && ![routeViews containsObject:v] && !MSRUnder(v, @[@"volume", @"slider", @"route", @"airplay"])) {
+            CGRect r = [v convertRect:v.bounds toView:w];
+            if (CGRectGetMidY(r) > CGRectGetMaxY(nameRect)) [controls addObject:v];
+        }
+    }
+    NSArray *outerBars = [bars filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(UIView *v, id b) { return !MSRHasAncestorIn(v, bars); }]];
+    NSArray *outerControls = [controls filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(UIView *v, id b) { return !MSRHasAncestorIn(v, controls); }]];
+
+    // iOS 16 lock screen player (from the view tree in the report):
+    //   MRUNowPlayingHeaderView: song labels, MRUTransportButton(s) = AirPlay / output, MRUWaveformView
+    //   MRUNowPlayingTimeControlsView: MRUSlider + elapsed / remaining labels
+    //   MRUNowPlayingTransportControlsView: 5 MRUTransportButtons: [unused] previous play next [output: headphones / AirPlay]
+    //   MRUNowPlayingVolumeControlsView: kept invisible by iOS on this small card (it would sit on the buttons)
+    Class tb = NSClassFromString(@"MRUTransportButton");
+    UIView *(^findClass)(NSString *) = ^UIView *(NSString *name) {
+        Class c = NSClassFromString(name);
+        NSMutableArray *st = [NSMutableArray arrayWithObject:w];
+        NSUInteger k = 0;
+        while (c && st.count && k++ < 4000) { UIView *v = st.lastObject; [st removeLastObject]; if ([v isKindOfClass:c]) return v; [st addObjectsFromArray:v.subviews]; }
+        return nil;
+    };
+    UIView *header = findClass(@"MRUNowPlayingHeaderView");
+    UIView *row = findClass(@"MRUNowPlayingTransportControlsView");
+    UIView *timeBox = findClass(@"MRUNowPlayingTimeControlsView");
+    NSArray<UIView *> *(^buttonsIn)(UIView *) = ^NSArray<UIView *> *(UIView *box) {
+        NSMutableArray *a = [NSMutableArray array];
+        for (UIView *v in box.subviews) if (tb && [v isKindOfClass:tb]) [a addObject:v];
+        return [a sortedArrayUsingComparator:^NSComparisonResult(UIView *x, UIView *y) { return [@(x.frame.origin.x) compare:@(y.frame.origin.x)]; }];
+    };
+    NSArray<UIView *> *rowButtons = buttonsIn(row);
+    NSArray<UIView *> *headerButtons = buttonsIn(header);
+    UIView *prev = nil, *play = nil, *next = nil, *output = nil;
+    if (rowButtons.count >= 5) { prev = rowButtons[1]; play = rowButtons[2]; next = rowButtons[3]; output = rowButtons[4]; }
+    else if (rowButtons.count >= 3) { prev = rowButtons[0]; play = rowButtons[1]; next = rowButtons[2]; }
+    else {   // unknown player: the first row of 3+ buttons below the name
+        NSMutableArray<NSMutableArray<UIView *> *> *rows = [NSMutableArray array];
+        for (UIView *c in outerControls) {
+            CGFloat my = CGRectGetMidY([c convertRect:c.bounds toView:w]);
+            NSMutableArray *r0 = nil;
+            for (NSMutableArray *r in rows) { UIView *f = r.firstObject; if (fabs(CGRectGetMidY([f convertRect:f.bounds toView:w]) - my) < 10) { r0 = r; break; } }
+            if (!r0) { r0 = [NSMutableArray array]; [rows addObject:r0]; }
+            [r0 addObject:c];
+        }
+        NSArray *best = nil; CGFloat bestY = CGFLOAT_MAX;
+        for (NSArray *r in rows) { if (r.count != 3) continue; UIView *f = r.firstObject; CGFloat my = CGRectGetMidY([f convertRect:f.bounds toView:w]); if (my < bestY) { bestY = my; best = r; } }
+        best = [best sortedArrayUsingComparator:^NSComparisonResult(UIView *x, UIView *y) {
+            return [@(CGRectGetMidX([x convertRect:x.bounds toView:w])) compare:@(CGRectGetMidX([y convertRect:y.bounds toView:w]))]; }];
+        if (best.count == 3) { prev = best[0]; play = best[1]; next = best[2]; }
+    }
+    NSMutableArray<UIView *> *transport = [NSMutableArray array];
+    for (UIView *v in @[prev ?: NSNull.null, play ?: NSNull.null, next ?: NSNull.null]) if ([v isKindOfClass:UIView.class]) [transport addObject:v];
+
+    NSMutableArray *headerOut = [headerButtons mutableCopy], *lower = [NSMutableArray array];
+    for (UIView *r in routeViews) if (!MSRHasAncestorIn(r, routeViews) && ![headerOut containsObject:r]) [lower addObject:r];
+    for (UIView *r in headerOut) MSRSetHidden(r, on && gCfg.hideAirPlay);
+    for (UIView *r in lower) MSRSetHidden(r, on && gCfg.hideAirPlay);
+    if (output) MSRSetHidden(output, on && (gCfg.hideHeadphones || gCfg.hideAirPlay));
+    for (UIView *v in viz) MSRShowable(v, on && gCfg.hideViz);
+    // Hiding the progress bar takes its whole row away (times included): everything below moves up
+    // and the card gets that much shorter, so there's no empty space.
+    BOOL collapse = on && (gCfg.hideProgress || gCfg.compact) && timeBox;
+    if (timeBox) MSRShowable(timeBox, collapse);
+    for (UIView *t in times) MSRShowable(t, on && !collapse && gCfg.hideTimes);
+    for (UIView *b in outerBars) if (!timeBox) MSRShowable(b, on && (gCfg.hideProgress || gCfg.compact));
+    BOOL compact = on && gCfg.compact;
+    BOOL noControls = on && gCfg.hideControls && !compact;
+    if (prev) MSRShowable(prev, on && (gCfg.hidePrev || compact || noControls));
+    if (play) MSRShowable(play, noControls);
+    if (next) MSRShowable(next, on && (gCfg.hideNext || noControls));
+    // Compact: the button next to the song name and the visualizer make room for play / pause and next.
+    if (compact || noControls) {
+        for (UIView *r in headerOut) MSRSetHidden(r, YES);
+        if (output) MSRSetHidden(output, YES);
+    }
+    if (compact) for (UIView *v in viz) MSRShowable(v, YES);
+
+    // Rows taken away close up: everything under them moves up and the card gets that much shorter.
+    // Rows top to bottom: time row, buttons row, Up Next row (when shown).
+    UIView *upNext = findClass(@"NUNextUpRowView");
+    if (upNext && (upNext.hidden || upNext.alpha < 0.01 || upNext.bounds.size.height < 5)) upNext = nil;
+    NSMutableArray<NSArray *> *bands = [NSMutableArray array];   // [view, removed]
+    if (timeBox) [bands addObject:@[timeBox, @(collapse)]];
+    if (row) [bands addObject:@[row, @(compact || noControls)]];
+    if (upNext) [bands addObject:@[upNext, @NO]];
+    [bands sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
+        return [@(CGRectGetMinY([a[0] convertRect:[a[0] bounds] toView:w])) compare:@(CGRectGetMinY([b[0] convertRect:[b[0] bounds] toView:w]))];
+    }];
+    CGFloat shift = 0;
+    for (NSUInteger k = 0; k < bands.count; k++) {
+        UIView *v = bands[k][0];
+        CGFloat top = CGRectGetMinY([v convertRect:v.bounds toView:w]);
+        CGFloat nextTop = k + 1 < bands.count ? CGRectGetMinY([bands[k + 1][0] convertRect:[bands[k + 1][0] bounds] toView:w]) : MAX(CGRectGetMaxY([v convertRect:v.bounds toView:w]), w.bounds.size.height - 14);
+        if ([bands[k][1] boolValue]) { shift += MAX(0, nextTop - top); continue; }
+        if (shift > 0) MSRMove(v, 0, -shift);
+    }
+
+    // Compact: play / pause and next sit at the right end of the song name's row, and the name stops
+    // before them.
+    UIView *labelView = findClass(@"MRUNowPlayingLabelView");
+    if (compact && play && next) {
+        CGRect hr = header ? [header convertRect:header.bounds toView:w] : [nameBlock convertRect:nameBlock.bounds toView:w];
+        UIView *artV = gArtView;
+        CGFloat cy = artV ? CGRectGetMidY([artV convertRect:artV.bounds toView:w]) : CGRectGetMidY(hr);
+        CGFloat right = CGRectGetMaxX(hr);
+        CGPoint targets[2] = { CGPointMake(right - 22 - 44, cy), CGPointMake(right - 22, cy) };
+        // The whole buttons row moves up to the song name's row (buttons outside their row would be
+        // cut off), then play / pause and next slide to its right end.
+        CGFloat rowDY = 0;
+        if (row) {
+            CGRect rr = [row convertRect:row.bounds toView:w];
+            rowDY = cy - CGRectGetMidY(rr);
+            MSRMove(row, 0, rowDY);
+        }
+        NSArray *pair = @[play, next];
+        for (NSUInteger k = 0; k < 2; k++) {
+            UIView *m = pair[k];
+            CGRect r = [m convertRect:m.bounds toView:w];   // already includes the row's move
+            MSRMove(m, targets[k].x - CGRectGetMidX(r), row ? 0 : targets[k].y - CGRectGetMidY(r));
+        }
+        if (labelView) {
+            CGRect lr = [labelView convertRect:labelView.bounds toView:w];
+            MSRClipWidth(labelView, targets[0].x - 26 - lr.origin.x);
+        }
+    } else if (labelView) {
+        MSRClipWidth(labelView, 0);
+    }
+
+    // Tell SpringBoard how much shorter the card is (it sizes and clips the card).
+    // Compact: the card is as tall as the artwork plus the same margin above and below it, so the
+    // artwork, the name and the buttons all sit in its middle.
+    if (compact && gArtView) {
+        CGRect ar = [gArtView convertRect:gArtView.bounds toView:w];
+        CGFloat want = CGRectGetMaxY(ar) + CGRectGetMinY(ar);
+        if (want > 40 && w.bounds.size.height - want > shift) shift = w.bounds.size.height - want;
+    }
+    gCardCut = shift;
+    MSRGlassCard *glass = gGlassCard;
+    if (glass.superview) { CGRect gb = glass.superview.bounds; gb.size.height -= shift; glass.frame = gb; }
+    CGFloat radius = glass ? glass.radius : 0;
+    if (radius < 4) for (UIView *v = nameBlock; v && v != w; v = v.superview) radius = MAX(radius, v.layer.cornerRadius);
+    if (radius < 4) radius = 24;
+    uint64_t packed = ((uint64_t)lround(MIN(shift, 400.0)) & 0xFFFF) | (((uint64_t)lround(w.bounds.size.height) & 0xFFFF) << 16) | (((uint64_t)lround(radius * 10) & 0xFFFF) << 32);
+    static uint64_t lastPacked = UINT64_MAX;
+    if (packed != lastPacked) { lastPacked = packed; MSLSSetState(MSLS_COLLAPSE, packed); notify_post(MSLS_COLLAPSE_POST); }
+    gCardInfo = [NSString stringWithFormat:@"%.0f pt tall, %.0f pt shorter", w.bounds.size.height, shift];
+    gLayoutSummary = [NSString stringWithFormat:@"card: %@; times %lu, progress bars %lu, visualizers %lu, buttons in a row %lu, output buttons %lu next to the name + %lu lower", gCardInfo,
+                      (unsigned long)times.count, (unsigned long)outerBars.count, (unsigned long)viz.count, (unsigned long)transport.count,
+                      (unsigned long)headerOut.count, (unsigned long)lower.count];
+}
+
+#pragma mark - View tree for the report
+
+static int gSandy = -1;   // libSandy result (0 = ok)
+
+static void MSRApplySandbox(void) {
+    if (gSandy == 0) return;
+    void *h = dlopen(MSJBPath(@"/usr/lib/libsandy.dylib").fileSystemRepresentation, RTLD_NOW);
+    int (*apply)(const char *) = h ? (int (*)(const char *))dlsym(h, "libSandy_applyProfile") : NULL;
+    gSandy = apply ? apply("com.musicstuff.mrui") : -2;
+}
+
+static void MSRDumpTree(UIWindow *w, UILabel *title) {
+    if (!title) return;
+    static CFAbsoluteTime last;
+    static NSString *lastText;
+    if (CFAbsoluteTimeGetCurrent() - last < 3) return;
+    last = CFAbsoluteTimeGetCurrent();
+    MSRApplySandbox();
+    NSMutableString *o = [NSMutableString stringWithFormat:@"  Window %@ %@, libSandy %d\n  Found: %@\n", NSStringFromClass(w.class),
+                          NSStringFromCGRect(w.bounds), gSandy, gLayoutSummary ?: @"-"];
+    __block NSUInteger lines = 0;
+    __block void (^walk)(UIView *, int);
+    __block __weak void (^weakWalk)(UIView *, int);
+    weakWalk = walk = ^(UIView *v, int depth) {
+        if (lines++ > 1200 || depth > 40) return;
+        CGRect r = [v convertRect:v.bounds toView:w];
+        NSMutableString *line = [NSMutableString stringWithFormat:@"%@%@ (%.0f,%.0f %.0fx%.0f)", [@"" stringByPaddingToLength:depth + 2 withString:@" " startingAtIndex:0],
+                                 NSStringFromClass(v.class), r.origin.x, r.origin.y, r.size.width, r.size.height];
+        if (v.hidden) [line appendString:@" HIDDEN"];
+        if (v.alpha < 0.99) [line appendFormat:@" a=%.2f", v.alpha];
+        if (objc_getAssociatedObject(v, kHiddenKey)) [line appendString:@" [hidden by MusicStuff]"];
+        if (!CGAffineTransformIsIdentity(v.transform)) [line appendString:@" moved"];
+        if ([v isKindOfClass:UILabel.class]) [line appendFormat:@" \"%@\"", [((UILabel *)v).text ?: @"" substringToIndex:MIN((NSUInteger)30, ((UILabel *)v).text.length)]];
+        else if (v.accessibilityLabel.length) [line appendFormat:@" ax=\"%@\"", v.accessibilityLabel];
+        [o appendFormat:@"%@\n", line];
+        for (UIView *s in v.subviews) weakWalk(s, depth + 1);
+    };
+    walk(w, 0);
+    if ([o isEqualToString:lastText]) return;
+    lastText = o;
+    [o writeToFile:MSLS_TREE_PATH atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 static void MSRScanWindow(UIWindow *w) {
     UILabel *titleLabel = nil, *artistLabel = nil;
     NSMutableArray<UIView *> *images = [NSMutableArray array];
     NSMutableArray<UIView *> *smalls = [NSMutableArray array];   // visualizer candidates
     uint64_t routes = 0, volumes = 0, labels = 0;
+    NSMutableArray<UIView *> *routeViews = [NSMutableArray array];
 
     NSMutableArray *stack = [NSMutableArray arrayWithObject:w];
     NSUInteger visited = 0;
@@ -545,7 +913,7 @@ static void MSRScanWindow(UIWindow *w) {
         BOOL isRoute = MSRHas(n, @[@"routingbutton", @"routepicker", @"routebutton", @"airplay"]) ||
                        ([v isKindOfClass:UIControl.class] && MSRHas(label, @[@"airplay", @"route", @"headphones", @"airpods", @"speaker", @"output"]));
         BOOL isVolume = MSRHas(n, @[@"volume"]) || ([v isKindOfClass:UISlider.class] && MSRHas(label, @[@"volume"]));
-        if (isRoute) { routes++; MSRSetHidden(v, gCfg.enabled && gCfg.hideAirPlay); }
+        if (isRoute) { routes++; [routeViews addObject:v]; }
         if (isVolume) { volumes++; MSRSetHidden(v, gCfg.enabled && gCfg.hideVolume); }
         if ([v isKindOfClass:UILabel.class]) {
             UILabel *l = (UILabel *)v;
@@ -642,6 +1010,8 @@ static void MSRScanWindow(UIWindow *w) {
         MSLSSetState(MSLS_VIZRECT, viz ? MSLSPackRect(CGRectIntegral(CGRectInset([viz convertRect:viz.bounds toView:w], -4, -4))) : 0);
     }
 
+    MSRCustomize(w, nameBlock, routeViews);
+    MSRDumpTree(w, titleLabel);
     MSRApplyGlass(w, nameBlock);
     if (titleLabel) gStatus |= MSRStatusTitleFound;
     if (nameBlock) gStatus |= MSRStatusSwipe;
@@ -682,7 +1052,11 @@ static void MSRScanSoon(void) {
 
 static void (*orig_view_setAlpha)(UIView *, SEL, CGFloat);
 static void hook_view_setAlpha(UIView *self, SEL _cmd, CGFloat alpha) {
-    if (alpha > 0 && objc_getAssociatedObject(self, kHiddenKey)) alpha = 0;
+    NSArray *saved = objc_getAssociatedObject(self, kHiddenKey);
+    if (saved) {
+        objc_setAssociatedObject(self, kHiddenKey, @[@(alpha), saved[1]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        alpha = 0;
+    }
     orig_view_setAlpha(self, _cmd, alpha);
 }
 
@@ -701,6 +1075,13 @@ __attribute__((constructor)) static void MSMediaRemoteUIInit(void) {
         notify_register_dispatch(MSLS_DRAG_POST, &dragToken, dispatch_get_main_queue(), ^(int t) { MSRDragUpdate(); });
         MSHook(UIView.class, @selector(setAlpha:), (IMP)hook_view_setAlpha, (IMP *)&orig_view_setAlpha);
         MSHook(UIWindow.class, @selector(layoutSubviews), (IMP)hook_win_layout, (IMP *)&orig_win_layout);
+        for (NSString *cn in @[@"MRUNowPlayingView", @"MRUNowPlayingTransportControlsView"]) {
+            Class c = NSClassFromString(cn);
+            if (!c) continue;
+            // Each class gets its own original: hook the one that defines layoutSubviews.
+            if ([cn isEqualToString:@"MRUNowPlayingView"]) MSHook(c, @selector(layoutSubviews), (IMP)hook_mru_layout, (IMP *)&orig_mru_layout);
+            else MSHook(c, @selector(layoutSubviews), (IMP)hook_mru_layout2, (IMP *)&orig_mru_layout2);
+        }
         MSAfter(1, ^{
             MSRLoadSettings();
             MSRSetupMediaRemote();

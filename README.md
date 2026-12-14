@@ -21,12 +21,24 @@
 
 <table align="center">
   <tr>
-    <td><img src="docs/screenshots/library.png" width="260" alt="Library with the glass tab bar"></td>
-    <td><img src="docs/screenshots/now-playing.png" width="260" alt="Glass Now Playing"></td>
+    <td><img src="docs/screenshots/library.png" width="250" alt="Library with the glass tab bar"></td>
+    <td><img src="docs/screenshots/now-playing.png" width="250" alt="Glass Now Playing"></td>
+    <td><img src="docs/screenshots/reachability.png" width="250" alt="Music player in Reachability"></td>
   </tr>
   <tr align="center">
     <td>Library, glass tab bar</td>
     <td>Glass Now Playing</td>
+    <td>Player in Reachability</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/lock-compact.png" width="250" alt="Compact lock screen player with lyrics"></td>
+    <td><img src="docs/screenshots/lock-lyrics.png" width="250" alt="Lock screen player without controls, with lyrics"></td>
+    <td></td>
+  </tr>
+  <tr align="center">
+    <td>Compact lock screen player, lyrics</td>
+    <td>Lock screen player without controls</td>
+    <td></td>
   </tr>
 </table>
 
@@ -41,7 +53,12 @@ Other iOS versions aren't tested; Feature Check (below) shows what works on your
 - **Lyrics**: your songs' own lyrics plus synced lyrics from [LRCLIB](https://lrclib.net), in Music's
   lyrics panel and on the lock screen (size and height adjustable).
 - **Lock screen**: glass player, swipe the song title to skip (same feel as Up Next), artwork
-  background, hide AirPlay / volume / route label.
+  background. Standard or Compact layout (one row: artwork, song, play / pause and next). Hide the
+  controls, progress bar, times, visualizer, AirPlay, headphones, previous / next, volume or route
+  label; the card gets shorter when a row goes.
+- **Reachability player**: swipe down on the bottom edge and the song that's playing shows in the
+  space at the top, with blurred artwork behind, artwork, song and controls. Side-by-side or
+  centered layout, artwork and text size, Reachability height and how long it stays open.
 - **Up Next**: [NextUp 3](https://github.com/Yves000/NextUp3) by Yves, built in: shows the next song
   under the lock screen, Control Center and Dynamic Island players; swipe it to skip.
   Installing MusicStuff replaces a separate NextUp 3.

@@ -30,6 +30,11 @@ enum { MSLSDragMove = 1, MSLSDragCommitNext = 2, MSLSDragCommitPrevious = 3, MSL
 #define MSLS_TRACKRECT "com.musicstuff.ls.trackrect"
 // The built-in Up Next row (NUNextUpRowView), same packing: SpringBoard keeps lock screen paging off it.
 #define MSLS_ROWRECT   "com.musicstuff.ls.rowrect"
+// MediaRemoteUI writes the player's view tree here for the lock screen report (libSandy profile com.musicstuff.mrui).
+// How much shorter the card is (MRUI -> SpringBoard): shorter | full height << 16.
+#define MSLS_COLLAPSE      "com.musicstuff.ls.collapse"
+#define MSLS_COLLAPSE_POST "com.musicstuff.ls.collapse.changed"
+#define MSLS_TREE_PATH @"/var/mobile/Library/MusicStuff/mrui-tree.txt"
 
 static inline uint64_t MSLSPackRect(CGRect r) {
     return ((uint64_t)MAX(0, r.origin.x) & 0xFFFF) | (((uint64_t)MAX(0, r.origin.y) & 0xFFFF) << 16) |
@@ -50,6 +55,14 @@ enum {
     MSLSFlagHasColors   = 1 << 6,
     MSLSFlagNoBigArt    = 1 << 7,
     // bits 8-15: card opacity 0-100
+    MSLSFlagHideTimes      = 1 << 16,
+    MSLSFlagHideProgress   = 1 << 17,
+    MSLSFlagHideViz        = 1 << 18,   // the waveform visualizer next to the song name
+    MSLSFlagHideHeadphones = 1 << 19,   // the output button next to the song name (AirPods, headphones…)
+    MSLSFlagHidePrev       = 1 << 20,
+    MSLSFlagCompact        = 1 << 21,   // compact layout: no progress / times / previous, buttons move up
+    MSLSFlagHideNext       = 1 << 22,
+    MSLSFlagHideControls   = 1 << 23,   // no buttons row: a shorter card
 };
 
 enum {   // in COLORS2 bits 48+

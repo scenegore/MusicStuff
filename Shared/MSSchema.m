@@ -191,12 +191,20 @@ NSArray<NSDictionary *> *MSSchemaPages(void) {
                     LIST(@"lsLyricsPosition", @"Height", @[@0, @12, @25, @40, @60, @100],
                          @[@"Just above the buttons", @"A little higher", @"Higher", @"Lower third", @"Upper half", @"Middle of the screen"], NO),
                 ]),
-                GROUP(@"Widget", @"Drag the song name left for the next song or right to go back: it follows your finger.", @[
+                GROUP(@"Widget", @"Compact is one row: artwork, song, and play / pause and next right next to it. The card gets shorter. Drag the song name left for the next song or right to go back: it follows your finger.", @[
+                    LIST(@"lsLayout", @"Layout", @[@"standard", @"compact"], @[@"Standard", @"Compact"], NO),
                     SW(@"lsSwipeTitle", @"Drag song name to skip"),
                     SW(@"lsNoBigArt", @"Don't open big artwork on tap"),
                 ]),
-                GROUP(@"Hide", nil, @[
+                GROUP(@"Hide", @"Hiding the progress bar or the controls removes that whole row (the progress bar takes the times with it) and the card gets shorter, so there's no empty space. The volume slider has no room of its own on the lock screen card: shown, it sits on top of the buttons, so it's hidden by default. Headphones / output is the button at the right end of the buttons; AirPlay hides that one and the one next to the song name.", @[
+                    SW(@"lsHideControls", @"Hide controls"),
+                    SW(@"lsHideTimes", @"Hide times"),
+                    SW(@"lsHideProgress", @"Hide progress bar"),
+                    SW(@"lsHideViz", @"Hide visualizer"),
+                    SW(@"lsHideHeadphones", @"Hide headphones / output button"),
                     SW(@"lsHideAirPlay", @"Hide AirPlay button"),
+                    SW(@"lsHidePrev", @"Hide previous button"),
+                    SW(@"lsHideNext", @"Hide next button"),
                     SW(@"lsHideVolume", @"Hide volume slider"),
                     SW(@"lsHideRouteLabel", @"Hide device / source line"),
                 ]),
@@ -233,6 +241,22 @@ NSArray<NSDictionary *> *MSSchemaPages(void) {
                 GROUP(@"Account", @"You sign in on Last.fm's own page; MusicStuff never sees your password.", @[
                     BUTTON(@"lastfmConnect", @"Connect Last.fm…", NO),
                     BUTTON(@"lastfmDisconnect", @"Disconnect", YES),
+                ]),
+            ]},
+            @{@"name": @"Reachability", @"title": @"Reachability Player", @"icon": @"arrow.down.to.line.compact", @"color": @"#FF9F0A",
+              @"subtitle": @"Player in the Reachability space", @"groups": @[
+                GROUP(@"Player", @"Swipe down on the bottom edge of the screen (Reachability) and the song that's playing shows in the space at the top, with artwork and controls. Reachability has to be on in Settings → Accessibility → Touch.", @[
+                    SW(@"reachPlayer", @"Music player in Reachability"),
+                    LIST(@"reachLayout", @"Layout", @[@"side", @"center"], @[@"Side by side", @"Centered"], NO),
+                    LIST(@"reachBackground", @"Background", @[@"artwork", @"wallpaper"], @[@"Blurred artwork", @"Wallpaper"], NO),
+                    LIST(@"reachArtSize", @"Artwork size", @[@60, @80, @100, @120, @140, @160, @180, @200, @220], @[@"60 pt", @"80 pt", @"100 pt", @"120 pt", @"140 pt", @"160 pt", @"180 pt", @"200 pt", @"220 pt"], NO),
+                    LIST(@"reachFontScale", @"Text size", @[@70, @80, @90, @100, @110, @120, @130, @140, @150], @[@"70%", @"80%", @"90%", @"100%", @"110%", @"120%", @"130%", @"140%", @"150%"], NO),
+                    SW(@"reachHideAlbum", @"Hide album"),
+                    SW(@"reachHideArrow", @"Hide the arrow"),
+                ]),
+                GROUP(@"Reachability", @"Height is how far the screen moves down (the player always sits in the middle of the space). Artwork size is a share of that space. Stay open is how long Reachability waits before closing by itself.", @[
+                    LIST(@"reachHeight", @"Height", @[@0, @25, @30, @35, @40, @45, @50, @55, @60, @65, @70, @75], @[@"System", @"25%", @"30%", @"35%", @"40%", @"45%", @"50%", @"55%", @"60%", @"65%", @"70%", @"75%"], NO),
+                    LIST(@"reachKeepOpen", @"Stay open", @[@0, @5, @10, @15, @30, @60], @[@"System", @"5 s", @"10 s", @"15 s", @"30 s", @"1 min"], NO),
                 ]),
             ]},
             @{@"name": @"Discord", @"title": @"Discord", @"icon": @"headphones", @"color": @"#5865F2",

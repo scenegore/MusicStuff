@@ -227,6 +227,7 @@ static NSArray<NSArray *> *Steps(void) {
             Line(v & 2 ? @"PASS" : @"FAIL", @"Up Next (NextUp 3) in SpringBoard", v & 2 ? @"loaded" : @"MusicStuffNextUp isn't loaded in SpringBoard");
             Line(v & 32 ? @"PASS" : @"FAIL", @"libSandy (needed by Up Next)", v & 32 ? @"installed" : @"not found");
             Line(v & 4 ? @"PASS" : @"INFO", @"SpringBoard sees the song", v & 4 ? @"yes" : @"nothing playing");
+            if ([MSP boolForKey:@"reachPlayer"]) Line(v & 64 ? @"PASS" : @"FAIL", @"Reachability player", v & 64 ? @"hooked into Reachability (swipe down on the bottom edge to see it)" : @"Reachability's views weren't found on this iOS (see the lock screen report)");
             if (MSP.lsLyrics) Line(v & 16 ? @"PASS" : @"INFO", @"Lock screen lyrics file", v & 16 ? @"synced lyrics loaded for this song" : @"no synced lyrics for this song (or nothing playing)");
             if ([MSP boolForKey:@"discordEnabled"] && [MSP stringForKey:@"discordToken"].length)
                 Line(v & 8 ? @"PASS" : (v & 4) ? @"FAIL" : @"INFO", @"Discord connection",
@@ -382,3 +383,73 @@ void MSSelfTestOnLaunch(BOOL guardTripped) {
     // Give Music time to build its screens and the features time to attach.
     After(5.0, ^{ RunSteps(Steps(), startAt, ^{ Finish(st); }); });
 }
+
+#pragma mark - Screenshots (testing builds only)
+
+#if MS_DEV_TOOLS
+#import "../Shared/MSShots.h"
+
+static void ShotPost(uint64_t code) {
+    static int token;
+    if (!token) notify_register_check(MS_SHOT_NOTIFY, &token);
+    notify_set_state(token, code);
+    notify_post(MS_SHOT_NOTIFY);
+}
+
+static void ShotsFinish(void) {
+    ShotPost(MSShotArmLock);
+    MSShotsWriteState(@{@"phase": @"done", @"finished": @(NSDate.date.timeIntervalSince1970)});
+    After(1.0, ^{
+        UIAlertController *a = [UIAlertController alertControllerWithTitle:@"Screenshots taken"
+            message:[NSString stringWithFormat:@"%lu so far. For the lock screen one, lock the phone and wake it with music playing (it's taken by itself). Then share them all from Settings → MusicStuff → Feature Check → Share Screenshots.", (unsigned long)MSShotsFiles().count]
+            preferredStyle:UIAlertControllerStyleAlert];
+        [a addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [Top() presentViewController:a animated:YES completion:nil];
+    });
+}
+
+static void ShotsNowPlaying(void) {
+    UITabBarController *tabs = Tabs();
+    if (tabs.viewControllers.count) tabs.selectedIndex = 0;
+    After(1.5, ^{
+        UIView *mini = FindView(KeyWindow(), ^BOOL(UIView *v) {
+            NSString *n = NSStringFromClass(v.class);
+            return ([n containsString:@"MiniPlayer"] || [n containsString:@"PaletteContainerView"]) && !v.hidden && v.alpha > 0.05 && v.window && v.bounds.size.height > 30;
+        });
+        if (mini) FireMusicTap(mini);
+        After(3.0, ^{
+            BOOL open = [MSNowPlaying isNowPlayingController:Top()];
+            if (open) ShotPost(MSShotNowPlaying);
+            After(1.2, ^{
+                if (open) [Top() dismissViewControllerAnimated:YES completion:nil];
+                After(1.8, ^{
+                    ShotPost(MSShotReach);   // SpringBoard opens Reachability, takes it, closes it (~4 s)
+                    After(5.0, ^{ ShotsFinish(); });
+                });
+            });
+        });
+    });
+}
+
+static void ShotsTab(NSUInteger i) {
+    UITabBarController *tabs = Tabs();
+    NSUInteger count = MIN(tabs.viewControllers.count, (NSUInteger)9);
+    if (i >= count) { ShotsNowPlaying(); return; }
+    tabs.selectedIndex = i;
+    After(2.0, ^{
+        ShotPost(MSShotTab + i);
+        After(1.0, ^{ ShotsTab(i + 1); });
+    });
+}
+
+void MSShotsOnLaunch(void) {
+    NSDictionary *st = MSShotsState();
+    if (![st[@"phase"] isEqualToString:@"armed"]) return;
+    NSMutableDictionary *n = [st mutableCopy];
+    n[@"phase"] = @"running";   // a crash on the way doesn't start it again
+    MSShotsWriteState(n);
+    if (NSDate.date.timeIntervalSince1970 - [st[@"started"] doubleValue] > 600) return;
+    ShotPost(MSShotPlay);   // SpringBoard presses play so the song screens have something
+    After(3.5, ^{ ShotsTab(0); });
+}
+#endif

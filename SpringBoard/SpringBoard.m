@@ -17,6 +17,7 @@
 #import "MSLockShare.h"
 #import "../NextUp/NUPrefs.h"
 #import "MSDiscord.h"
+#import "MSReach.h"
 
 static NSString *const kReportPath = @"/var/mobile/Library/MusicStuff/lockscreen-report.txt";
 
@@ -40,8 +41,14 @@ static MRSendCommandFn MRSendCommand;
 static UIImage *gLSArtwork;
 static BOOL gLSPlaying, gLSHasInfo;
 static NSString *gLSArtKey;
+static NSUInteger gLSArtVersion;   // bumps whenever the picture itself changes
+static NSData *gLSArtData;
 static NSDictionary *gLSInfo;
 static void MSLSScanSoon(void);
+static void MSLSMaskCard(UIView *host);
+static NSString *MSLSCrashSummary(NSString *proc);
+NSString *MSLSSpringBoardCrashSummary(void);
+static NSString *MSLSCardStatus(void);
 static void MSLSLyricsTick(void);
 
 // For Music: MediaRemote inside Music often leaves out Music's own song, so hand it over.
@@ -78,16 +85,26 @@ static void MSLSFetchInfo(void) {
         NSDictionary *info = (__bridge NSDictionary *)ref;
         gLSInfo = info ? [info copy] : nil;
         MSLSShareNowPlaying(info);
+        MSReachNowPlaying(info);
         if (MRGetAppID) MRGetAppID(dispatch_get_main_queue(), ^(CFStringRef app) { [MSDiscord.shared nowPlaying:info app:(__bridge NSString *)app]; });
         else [MSDiscord.shared nowPlaying:info app:nil];
         gLSHasInfo = info.count > 0;
         gLSPlaying = info && [info[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] doubleValue] > 0;
         NSString *key = [NSString stringWithFormat:@"%@|%@", info[@"kMRMediaRemoteNowPlayingInfoTitle"], info[@"kMRMediaRemoteNowPlayingInfoAlbum"]];
         NSData *art = info[@"kMRMediaRemoteNowPlayingInfoArtworkData"];
+        // The picture is compared, not just the song name: when the song changes in the background,
+        // MediaRemote often sends the new name with the old cover first and the right one later.
+        BOOL newSong = ![key isEqualToString:gLSArtKey];
         if ([art isKindOfClass:NSData.class] && art.length) {
-            if (![key isEqualToString:gLSArtKey] || !gLSArtwork) { gLSArtwork = [UIImage imageWithData:art]; gLSArtKey = key; }
-        } else if (![key isEqualToString:gLSArtKey]) {
-            gLSArtwork = nil; gLSArtKey = key;
+            if (newSong || !gLSArtwork || ![art isEqualToData:gLSArtData]) {
+                gLSArtwork = [UIImage imageWithData:art]; gLSArtData = art; gLSArtKey = key; gLSArtVersion++;
+            }
+        } else if (newSong) {
+            gLSArtwork = nil; gLSArtData = nil; gLSArtKey = key; gLSArtVersion++;
+        }
+        if (newSong) {   // the cover often lands a moment after the song: ask again
+            MSAfter(1.0, ^{ MSLSFetchInfo(); });
+            MSAfter(3.0, ^{ MSLSFetchInfo(); });
         }
         MSLSScanSoon();
         MSLSLyricsTick();
@@ -108,6 +125,7 @@ static void MSLSSetupMediaRemote(void) {
         [NSNotificationCenter.defaultCenter addObserverForName:n object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *x) { MSLSFetchInfo(); }];
     }
     MSLSFetchInfo();
+    MSReachFetchInfo = MSLSFetchInfo;
 }
 
 #pragma mark - Artwork background view
@@ -220,7 +238,7 @@ static UIImage *MSLSBlurred(UIImage *img, double radius) {
     self.dim.alpha = p.lsArtworkDim / 100.0;
     self.cover.hidden = !coverStyle;
 
-    NSString *key = [NSString stringWithFormat:@"%@|%@|%.0f", gLSArtKey, style, radius];
+    NSString *key = [NSString stringWithFormat:@"%@|%lu|%@|%.0f", gLSArtKey, (unsigned long)gLSArtVersion, style, radius];
     UIImage *art = gLSArtwork;
     if (art && ![key isEqualToString:self.renderedKey]) {
         self.renderedKey = key;
@@ -242,15 +260,20 @@ static UIImage *MSLSBlurred(UIImage *img, double radius) {
 
 #pragma mark - Helpers
 
+// Hiding remembers the alpha the system wants (it keeps asking for changes while hidden: see the
+// setAlpha hook), so showing again restores exactly that. Before, it forced alpha 1, which made views
+// the system keeps invisible (like the volume slider on the lock screen) pop up over the buttons.
 static void MSLSSetHidden(UIView *v, BOOL hide) {
+    NSArray *saved = objc_getAssociatedObject(v, kLSHiddenKey);
     if (hide) {
-        objc_setAssociatedObject(v, kLSHiddenKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        if (saved) return;
+        objc_setAssociatedObject(v, kLSHiddenKey, @[@(v.alpha), @(v.userInteractionEnabled)], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         v.alpha = 0;
         v.userInteractionEnabled = NO;
-    } else if (objc_getAssociatedObject(v, kLSHiddenKey)) {
+    } else if (saved) {
         objc_setAssociatedObject(v, kLSHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        v.alpha = 1;
-        v.userInteractionEnabled = YES;
+        v.alpha = [saved[0] doubleValue];
+        v.userInteractionEnabled = [saved[1] boolValue];
     }
 }
 
@@ -396,7 +419,7 @@ static UIView *MSLSLockHost(void) {
 static __weak UIView *gLSPlayerHostRef;
 static BOOL MSLSPlayerOnScreen(void) {
     UIView *host = gLSPlayerHostRef;
-    if (host) return MSLSShown(host) && host.bounds.size.height > 100;
+    if (host) return MSLSShown(host) && host.bounds.size.height > 40;
     return [gLSInfo[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] doubleValue] > 0;   // player not found: only while playing
 }
 
@@ -542,6 +565,15 @@ static void MSLSPublishSettings(void) {
     if (p.lsHideRouteLabel) flags |= MSLSFlagHideRoute;
     if (p.lsSwipeTitle) flags |= MSLSFlagSwipe;
     if (p.lsNoBigArt) flags |= MSLSFlagNoBigArt;
+    NSString *layout = [p stringForKey:@"lsLayout"];
+    if ([layout isEqualToString:@"compact"]) flags |= MSLSFlagCompact;
+    if ([p boolForKey:@"lsHideTimes"]) flags |= MSLSFlagHideTimes;
+    if ([p boolForKey:@"lsHideProgress"]) flags |= MSLSFlagHideProgress;
+    if ([p boolForKey:@"lsHideViz"]) flags |= MSLSFlagHideViz;
+    if ([p boolForKey:@"lsHideHeadphones"]) flags |= MSLSFlagHideHeadphones;
+    if ([p boolForKey:@"lsHidePrev"]) flags |= MSLSFlagHidePrev;
+    if ([p boolForKey:@"lsHideNext"]) flags |= MSLSFlagHideNext;
+    if ([p boolForKey:@"lsHideControls"]) flags |= MSLSFlagHideControls;
     MSLSSetState(MSLS_FLAGS, flags);
     notify_post(MSLS_CHANGED);
 }
@@ -811,8 +843,16 @@ static void MSLSScan(void) {
     [report appendFormat:@"MusicStuff lock screen report\n%@\niOS %@\n\n", [NSDate date], UIDevice.currentDevice.systemVersion];
     [report appendFormat:@"Enabled: %@   Glass player: %@   Artwork background: %@\n", MSP.enabled ? @"yes" : @"no",
      MSP.lsGlassPlayer ? @"on" : @"off", MSP.lsArtworkBackground ? @"on" : @"off"];
-    [report appendFormat:@"%@\n\n", MSLSMRUIStatusText()];
-    [report appendFormat:@"Discord status: %@\n\n", [MSDiscord.shared statusLine]];
+    [report appendFormat:@"%@\n%@\n\n", MSLSMRUIStatusText(), MSLSCardStatus()];
+    {
+        NSString *tree = [NSString stringWithContentsOfFile:MSLS_TREE_PATH encoding:NSUTF8StringEncoding error:nil];
+        NSDate *at = [NSFileManager.defaultManager attributesOfItemAtPath:MSLS_TREE_PATH error:nil].fileModificationDate;
+        [report appendFormat:@"Lock screen player views (from MediaRemoteUI, %@):\n%@\n\n", at ?: @"never written",
+         tree.length ? tree : @"  none yet: look at the lock screen with music playing, then share the report again"];
+    }
+    [report appendFormat:@"Discord status: %@\nReachability player: %@\n\n", [MSDiscord.shared statusLine], MSReachStatusLine()];
+    NSString *sbCrash = MSLSSpringBoardCrashSummary();
+    if (sbCrash) [report appendFormat:@"Last SpringBoard crash (6 h):\n%@\n", sbCrash];
     [report appendFormat:@"Lock screen lyrics: %@   lyrics for: %@ (%lu synced lines, %@)\n  Lyrics file: %@\n  Shown in: %@\n  Last state: %@ (song now: %@)\n\n", MSP.lsLyrics ? @"on" : @"off",
      gLyrKey.length ? gLyrKey : @"none", (unsigned long)gLyrTimes.count, MSLSLyricsMatch() ? @"matches what's playing" : @"not the playing song",
      gLyrFileStatus, gLyrClockClass ?: @"not looked for yet", gLyrHideReason, gLSInfo[@"kMRMediaRemoteNowPlayingInfoTitle"] ?: @"?"];
@@ -923,7 +963,7 @@ static void MSLSScan(void) {
             if ([blockers containsObject:n] && r.size.height > 20 && r.size.height < host.bounds.size.height * 0.9) [avoid addObject:[NSValue valueWithCGRect:r]];
             if ([hosts containsObject:n]) {
                 // LockscreenRestore's player card: MediaRemoteUI content shown through this hosting view.
-                if ([n isEqualToString:@"ncnotificationlistsupplementaryhostingview"] && r.size.height > 100) MSLSAttachDrag(v);
+                if ([n isEqualToString:@"ncnotificationlistsupplementaryhostingview"] && r.size.height > 40) { MSLSAttachDrag(v); MSLSMaskCard(v); }
                 NSString *ident = nil, *process = nil;
                 for (NSString *path in @[@"sceneHandle.application.bundleIdentifier", @"sceneHandle.sceneIdentifier", @"scene.identifier",
                                          @"_scene.identifier", @"presentedScene.identifier", @"sceneIdentifier"]) {
@@ -1037,7 +1077,11 @@ static void MSLSLaunchMusic(BOOL inBackground, int attempt) {
 
 static void (*orig_view_setAlpha)(UIView *, SEL, CGFloat);
 static void hook_view_setAlpha(UIView *self, SEL _cmd, CGFloat alpha) {
-    if (alpha > 0 && objc_getAssociatedObject(self, kLSHiddenKey)) alpha = 0;
+    NSArray *saved = objc_getAssociatedObject(self, kLSHiddenKey);
+    if (saved) {   // hidden by us: remember what the system wants for later, stay invisible
+        objc_setAssociatedObject(self, kLSHiddenKey, @[@(alpha), saved[1]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        alpha = 0;
+    }
     orig_view_setAlpha(self, _cmd, alpha);
 }
 
@@ -1053,11 +1097,14 @@ static void hook_win_layout(UIWindow *self, SEL _cmd) {
 // Settings → MusicStuff → "Restart Music": kill Music, then open it again in the background.
 // Music can't read iOS's crash logs (sandbox), SpringBoard can: summarize Music's newest crash
 // (last 6 hours) into Music's folder so Feature Check reports and the full test can include it.
-static NSString *MSLSMusicCrashSummary(void) {
+static NSString *MSLSMusicCrashSummary(void) { return MSLSCrashSummary(@"Music"); }
+NSString *MSLSSpringBoardCrashSummary(void) { return MSLSCrashSummary(@"SpringBoard"); }
+static NSString *MSLSCrashSummary(NSString *proc) {
     NSString *dir = @"/var/mobile/Library/Logs/CrashReporter";
     NSString *best = nil; NSDate *bestDate = nil;
+    NSString *dash = [proc stringByAppendingString:@"-"], *dot = [proc stringByAppendingString:@"."];
     for (NSString *f in [NSFileManager.defaultManager contentsOfDirectoryAtPath:dir error:nil]) {
-        if (!([f hasPrefix:@"Music-"] || [f hasPrefix:@"Music."]) || ![f hasSuffix:@".ips"]) continue;
+        if (!([f hasPrefix:dash] || [f hasPrefix:dot]) || ![f hasSuffix:@".ips"]) continue;
         NSString *p = [dir stringByAppendingPathComponent:f];
         NSDate *d = [NSFileManager.defaultManager attributesOfItemAtPath:p error:nil].fileModificationDate;
         if (d && (!bestDate || [d compare:bestDate] == NSOrderedDescending)) { best = p; bestDate = d; }
@@ -1080,6 +1127,19 @@ static NSString *MSLSMusicCrashSummary(void) {
     NSInteger ft = [body[@"faultingThread"] integerValue];
     NSDictionary *th = [threads isKindOfClass:NSArray.class] && ft < (NSInteger)threads.count ? threads[ft] : nil;
     NSArray *frames = [th isKindOfClass:NSDictionary.class] ? th[@"frames"] : nil;
+    // Where an uncaught exception was thrown (the crashed thread then only shows the rethrow).
+    NSArray *exFrames = body[@"lastExceptionBacktrace"];
+    if ([exFrames isKindOfClass:NSArray.class] && exFrames.count) {
+        [o appendString:@"  Exception thrown at:\n"];
+        NSUInteger k = 0;
+        for (NSDictionary *fr in exFrames) {
+            if (k++ >= 30) break;
+            NSInteger ii = [fr[@"imageIndex"] integerValue];
+            NSDictionary *img = [body[@"usedImages"] isKindOfClass:NSArray.class] && ii < (NSInteger)[body[@"usedImages"] count] ? body[@"usedImages"][ii] : nil;
+            NSString *name = [img isKindOfClass:NSDictionary.class] ? (img[@"name"] ?: [img[@"path"] lastPathComponent]) : @"?";
+            [o appendFormat:@"    %2lu %@ +0x%llx %@\n", (unsigned long)k - 1, name, [fr[@"imageOffset"] unsignedLongLongValue], fr[@"symbol"] ?: @""];
+        }
+    }
     [o appendString:@"  Crashed thread:\n"];
     NSUInteger n = 0;
     for (NSDictionary *fr in frames) {
@@ -1126,6 +1186,125 @@ static void MSLSRestartMusic(void) {
     } @catch (__unused NSException *e) {}
 }
 
+#if MS_DEV_TOOLS
+#import "MSShots.h"
+// Testing-only screenshots (Shared/MSShots.h): the whole screen, as the screenshot buttons see it.
+static BOOL gShotLockArmed;
+typedef UIImage *(*MSScreenImageFn)(void) __attribute__((ns_returns_retained));
+static void MSShotSave(NSString *name) {
+    static MSScreenImageFn create;
+    if (!create) create = (MSScreenImageFn)dlsym(RTLD_DEFAULT, "_UICreateScreenUIImage");
+    UIImage *img = create ? create() : nil;
+    NSData *png = img ? UIImagePNGRepresentation(img) : nil;
+    NSURL *dir = [MSPrefs musicFileURL:@"shots"];
+    if (!png || !dir) return;
+    [NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    [png writeToURL:[dir URLByAppendingPathComponent:[name stringByAppendingPathExtension:@"png"]] atomically:YES];
+}
+static void MSShotHandle(uint64_t code) {
+    if (code == MSShotPlay) { if (MRSendCommand) MRSendCommand(0, NULL); return; }
+    if (code == MSShotArmLock) { gShotLockArmed = YES; return; }
+    if (code == MSShotReach) {
+        MSReachForce(YES);
+        MSReachToggle();
+        MSAfter(1.8, ^{
+            MSShotSave(@"reachability");
+            MSReachToggle();
+            MSAfter(1.0, ^{ MSReachForce(NO); });
+        });
+        return;
+    }
+    MSShotSave(MSShotName(code));
+}
+static void MSShotLockCheck(void) {
+    if (!gShotLockArmed || !MSLSIsLocked() || !MSLSScreenOn() || !gLSHasInfo || !MSLSPlayerOnScreen()) return;
+    gShotLockArmed = NO;
+    MSAfter(1.5, ^{ MSShotSave(@"lockscreen"); });
+}
+#endif
+
+#pragma mark - Shorter card (rows hidden in MediaRemoteUI)
+
+// MediaRemoteUI reports how much shorter the player card should be; the card's host here gets that
+// height (for the notification list's layout too) and clips the rest with rounded corners.
+static const void *kHostsPlayerKey = &kHostsPlayerKey;
+static BOOL MSLSHostsPlayer(UIView *v) {
+    NSNumber *cached = objc_getAssociatedObject(v, kHostsPlayerKey);
+    if (cached) return cached.boolValue;
+    BOOL found = NO;
+    NSMutableArray *st = [NSMutableArray arrayWithArray:v.subviews];
+    for (NSUInteger n = 0; st.count && n < 40 && !found; n++) {
+        UIView *x = st.firstObject; [st removeObjectAtIndex:0];
+        if ([NSStringFromClass(x.class) containsString:@"ScenePresentationView"] || [NSStringFromClass(x.class) containsString:@"SceneLayerHost"]) found = YES;
+        [st addObjectsFromArray:x.subviews];
+    }
+    if (found) objc_setAssociatedObject(v, kHostsPlayerKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);   // "no" isn't kept: the player may attach later
+    return found;
+}
+static CGFloat MSLSCardShorter(CGFloat *full) {
+    uint64_t v = MSLSGetState(MSLS_COLLAPSE);
+    if (full) *full = (v >> 16) & 0xFFFF;
+    return MSP.enabled ? (v & 0xFFFF) : 0;
+}
+static NSUInteger gCardSizeHits, gCardFrameHits;
+static const void *kCardMaskKey = &kCardMaskKey;
+// Cuts the card off at its new height with rounded corners. Works even if the list keeps the host's
+// full height (then there's just more room under it).
+static void MSLSMaskCard(UIView *host) {
+    if (!host) return;
+    CGFloat full = 0, shorter = MSLSCardShorter(&full);
+    CALayer *m = objc_getAssociatedObject(host, kCardMaskKey);
+    if (shorter <= 0 || full <= shorter + 40) { if (m && host.layer.mask == m) host.layer.mask = nil; return; }
+    if (!m) { m = [CALayer layer]; m.backgroundColor = UIColor.blackColor.CGColor; objc_setAssociatedObject(host, kCardMaskKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    // Same corners as the card itself (MediaRemoteUI sends its radius), so the cut matches the top.
+    CGFloat radius = ((MSLSGetState(MSLS_COLLAPSE) >> 32) & 0xFFFF) / 10.0;
+    if (radius < 4) radius = 24;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    m.frame = CGRectMake(0, 0, host.bounds.size.width, MIN(host.bounds.size.height, full - shorter));
+    m.cornerRadius = radius;
+    [CATransaction commit];
+    host.layer.mask = m;
+}
+static NSString *MSLSCardStatus(void) {
+    CGFloat full = 0, shorter = MSLSCardShorter(&full);
+    UIView *host = gLSPlayerHostRef;
+    return [NSString stringWithFormat:@"Card: %.0f pt, %.0f shorter wanted; host %@ (list asked its size %lu times, set its frame %lu times)",
+            full, shorter, host ? NSStringFromCGRect(host.frame) : @"not found", (unsigned long)gCardSizeHits, (unsigned long)gCardFrameHits];
+}
+
+static CGSize (*orig_supp_sizeThatFits)(UIView *, SEL, CGSize);
+static CGSize hook_supp_sizeThatFits(UIView *self, SEL _cmd, CGSize size) {
+    CGSize r = orig_supp_sizeThatFits(self, _cmd, size);
+    CGFloat full = 0, shorter = MSLSCardShorter(&full);
+    if (MSLSHostsPlayer(self)) gCardSizeHits++;
+    if (shorter > 0 && full > shorter + 40 && MSLSHostsPlayer(self)) r.height = full - shorter;
+    return r;
+}
+static void (*orig_supp_setFrame)(UIView *, SEL, CGRect);
+static void hook_supp_setFrame(UIView *self, SEL _cmd, CGRect f) {
+    CGFloat full = 0, shorter = MSLSCardShorter(&full);
+    BOOL player = full > 0 && MSLSHostsPlayer(self);
+    if (player && shorter > 0 && full > shorter + 40 && fabs(f.size.height - full) < 3) f.size.height = full - shorter;
+    orig_supp_setFrame(self, _cmd, f);
+    if (player) { gCardFrameHits++; MSLSMaskCard(self); }
+}
+static void MSLSApplyCardHeight(void) {
+    UIView *host = gLSPlayerHostRef;
+    if (!host) return;
+    CGFloat full = 0, shorter = MSLSCardShorter(&full);
+    if (full <= 0) return;
+    MSLSMaskCard(host);
+    CGRect f = host.frame;
+    f.size.height = full;   // goes through the hook, which takes the hidden rows off
+    host.frame = f;
+    [host invalidateIntrinsicContentSize];
+    for (UIView *v = host.superview; v; v = v.superview) {
+        [v setNeedsLayout];
+        if ([NSStringFromClass(v.class) hasPrefix:@"NCNotificationList"] && [v isKindOfClass:UIScrollView.class]) break;
+    }
+}
+
 __attribute__((constructor)) static void MSSpringBoardInit(void) {
     @autoreleasepool {
         if (!MSIsProcess(@"com.apple.springboard")) return;
@@ -1136,6 +1315,7 @@ __attribute__((constructor)) static void MSSpringBoardInit(void) {
             MSLSPublishSettings();
             MSLSScanSoon();
             [MSDiscord.shared prefsChanged];
+            MSReachPrefsChanged();
             MSLSFetchInfo();   // so a new Discord login shows the current song right away
         });
         int relaunchToken, relaunchBgToken, scanToken, restartToken;
@@ -1152,6 +1332,7 @@ __attribute__((constructor)) static void MSSpringBoardInit(void) {
             if ([MSDiscord.shared isConnected]) v |= 8;
             if (gLyrTimes.count) v |= 16;
             if ([NSFileManager.defaultManager fileExistsAtPath:MSJBPath(@"/usr/lib/libsandy.dylib")]) v |= 32;
+            if (MSReachWorking()) v |= 64;
             MSLSShareMusicCrash();
             static int pong;
             if (!pong) notify_register_check("com.musicstuff/selftest-pong", &pong);
@@ -1161,8 +1342,23 @@ __attribute__((constructor)) static void MSSpringBoardInit(void) {
         int lyricsToken;
         notify_register_dispatch("com.musicstuff/lyrics-now", &lyricsToken, dispatch_get_main_queue(), ^(int t) { MSLSLoadLyrics(); });
         notify_register_dispatch("com.musicstuff/lockscreen-scan", &scanToken, dispatch_get_main_queue(), ^(int t) { gLastReport = nil; MSLSScanSoon(); MSLSShareMusicCrash(); });
+#if MS_DEV_TOOLS
+        int shotToken;
+        notify_register_dispatch(MS_SHOT_NOTIFY, &shotToken, dispatch_get_main_queue(), ^(int t) {
+            uint64_t code = 0;
+            notify_get_state(t, &code);
+            MSShotHandle(code);
+        });
+        [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *x) { MSShotLockCheck(); }];
+#endif
+        int collapseToken;
+        notify_register_dispatch(MSLS_COLLAPSE_POST, &collapseToken, dispatch_get_main_queue(), ^(int t) { MSLSApplyCardHeight(); });
+        Class supp = NSClassFromString(@"NCNotificationListSupplementaryHostingView");
+        MSHook(supp, @selector(sizeThatFits:), (IMP)hook_supp_sizeThatFits, (IMP *)&orig_supp_sizeThatFits);
+        MSHook(supp, @selector(setFrame:), (IMP)hook_supp_setFrame, (IMP *)&orig_supp_setFrame);
         int crashToken;
         notify_register_dispatch("com.musicstuff/share-crash", &crashToken, dispatch_get_main_queue(), ^(int t) { MSLSShareMusicCrash(); });
+        MSReachInit();
         MSHook(UIView.class, @selector(setAlpha:), (IMP)hook_view_setAlpha, (IMP *)&orig_view_setAlpha);
         MSHook(UIWindow.class, @selector(layoutSubviews), (IMP)hook_win_layout, (IMP *)&orig_win_layout);
         MSHook(NSClassFromString(@"UIScrollViewPagingSwipeGestureRecognizer"), @selector(touchesBegan:withEvent:), (IMP)hook_paging_began, (IMP *)&orig_paging_began);

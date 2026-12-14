@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Lets MediaRemoteUI (the lock screen player) write the player's view tree into MusicStuff's
+	     folder, for the lock screen report. Nothing else. -->
+	<key>AllowedProcesses</key>
+	<array>
+		<string>com.apple.MediaRemoteUI</string>
+	</array>
+	<key>Extensions</key>
+	<array>
+		<dict>
+			<key>type</key>
+			<string>file</string>
+			<key>extension_class</key>
+			<string>com.apple.app-sandbox.read-write</string>
+			<key>path</key>
+			<string>/private/var/mobile/Library/MusicStuff</string>
+		</dict>
+	</array>
+</dict>
+</plist>

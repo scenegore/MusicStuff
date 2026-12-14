@@ -21,8 +21,11 @@ OUT = os.path.join(ROOT, "packages")
 
 PACKAGE = "com.musicstuff.tweak"
 NAME = "MusicStuff"
-VERSION = "2.3.0"
+VERSION = "2.5.0"
+REPO_URL = "https://scenegore.github.io/repo/"   # the Sileo / Zebra repo (github.com/scenegore/repo)
 MIN_IOS = "15.0"
+# Testing-only tools (Feature Check → Take Screenshots). `python3 build.py --release` leaves them out.
+DEV_TOOLS = "--release" not in sys.argv
 ARCHS = ["arm64", "arm64e"]
 TAILDROP_DEVICE = "505"
 TAILSCALE = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
@@ -34,6 +37,7 @@ CFLAGS = [
     "-Wno-deprecated-declarations", "-Wno-unguarded-availability-new", "-Wno-unused-function",
     "-Wno-unused-variable", "-Wno-unused-but-set-variable",
     f"-DMS_BUILD_VERSION=@\"{VERSION}\"",
+    f"-DMS_DEV_TOOLS={1 if DEV_TOOLS else 0}",
     "-I", os.path.join(ROOT, "Shared"), "-I", os.path.join(ROOT, "Import"), "-I", os.path.join(ROOT, "Music"),
 ]
 
@@ -63,6 +67,7 @@ TARGETS = {
         "sources": SHARED_CORE + src("MRUI/*.m"),
         "frameworks": ["UIKit", "Foundation", "CoreGraphics", "QuartzCore"],
         "filter": {"Filter": {"Bundles": ["com.apple.MediaRemoteUI"], "Executables": ["MediaRemoteUI"]}},
+        "extra_files": {"/Library/libSandy/com.musicstuff.mrui.plist": "MRUI/libSandy-com.musicstuff.mrui.plist"},
     },
     "MusicStuffPrefs": {
         "kind": "bundle",
@@ -211,11 +216,15 @@ def build_deb(files):
         f"Name: {NAME}\n"
         f"Version: {VERSION}\n"
         "Architecture: iphoneos-arm64\n"
-        "Description: A modern makeover for Apple Music: floating glass tab bar, glass Now Playing, "
-        "themes, lyrics, sleep timer, listening stats, Last.fm, lock screen extras and MP3 import.\n"
-        "Maintainer: MusicStuff\n"
-        "Author: MusicStuff\n"
+        "Description: Apple Music, reimagined for iOS 16: glass tab bar and player, themes, synced lyrics on the "
+        "lock screen, Up Next (NextUp 3), Discord status, a Reachability player, Last.fm, stats and MP3 import.\n"
+        "Maintainer: scenegore\n"
+        "Author: scenegore\n"
         "Section: Tweaks\n"
+        f"Depiction: {REPO_URL}depictions/{PACKAGE}/\n"
+        f"SileoDepiction: {REPO_URL}depictions/{PACKAGE}/depiction.json\n"
+        f"Icon: {REPO_URL}depictions/{PACKAGE}/icon.png\n"
+        "Homepage: https://github.com/scenegore/MusicStuff\n"
         "Depends: firmware (>= 15.0), mobilesubstrate | ellekit, preferenceloader, com.opa334.libsandy\n"
         # NextUp 3 is built in: installing MusicStuff removes the separate NextUp 3 package.
         "Conflicts: com.yves.nextup3\n"
