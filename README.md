@@ -21,14 +21,12 @@
 
 <table align="center">
   <tr>
-    <td><img src="docs/screenshots/library.png" width="230" alt="Library with the glass tab bar"></td>
-    <td><img src="docs/screenshots/now-playing.png" width="230" alt="Glass Now Playing"></td>
-    <td><img src="docs/screenshots/radio.png" width="230" alt="Radio"></td>
+    <td><img src="docs/screenshots/library.png" width="260" alt="Library with the glass tab bar"></td>
+    <td><img src="docs/screenshots/now-playing.png" width="260" alt="Glass Now Playing"></td>
   </tr>
   <tr align="center">
     <td>Library, glass tab bar</td>
     <td>Glass Now Playing</td>
-    <td>Radio</td>
   </tr>
 </table>
 
