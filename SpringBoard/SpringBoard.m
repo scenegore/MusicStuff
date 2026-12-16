@@ -423,11 +423,28 @@ static BOOL MSLSPlayerOnScreen(void) {
     return [gLSInfo[@"kMRMediaRemoteNowPlayingInfoPlaybackRate"] doubleValue] > 0;   // player not found: only while playing
 }
 
+// Something covers the lock screen: the camera (opened from the lock screen), or the lock screen
+// slid aside (today view / camera pages), so the player isn't where you can see it.
+static BOOL MSLSCovered(void) {
+    UIApplication *app = UIApplication.sharedApplication;
+    if ([app respondsToSelector:@selector(_accessibilityFrontMostApplication)]) {
+        id front = ((id (*)(id, SEL))objc_msgSend)(app, @selector(_accessibilityFrontMostApplication));
+        if (front) return YES;   // an app (the camera) is open over the lock screen
+    }
+    UIView *host = gLSPlayerHostRef;
+    if (host.window) {
+        CGRect r = [host convertRect:host.bounds toCoordinateSpace:host.window.screen.coordinateSpace];
+        CGRect sb = host.window.screen.bounds;
+        if (CGRectGetMidX(r) < 0 || CGRectGetMidX(r) > sb.size.width) return YES;   // paged off screen
+    }
+    return NO;
+}
+
 static void MSLSLyricsTick(void) {
     NSString *why = !MSP.enabled ? @"tweak off" : !MSP.lsLyrics ? @"setting off" : !gLyrTimes.count ? @"no synced lyrics from Music for this song" :
                     !gLSHasInfo ? @"nothing playing" : !MSLSLyricsMatch() ? @"lyrics are for a different song" :
                     !MSLSIsLocked() ? @"not locked" : !MSLSScreenOn() ? @"screen off" :
-                    !MSLSPlayerOnScreen() ? @"no player on the lock screen" : nil;
+                    !MSLSPlayerOnScreen() ? @"no player on the lock screen" : MSLSCovered() ? @"camera or another page is open" : nil;
     if (why) { gLyrHideReason = why; MSLSHideLyric(); return; }
     gLyrHideReason = @"showing";
 
@@ -567,6 +584,8 @@ static void MSLSPublishSettings(void) {
     if (p.lsNoBigArt) flags |= MSLSFlagNoBigArt;
     NSString *layout = [p stringForKey:@"lsLayout"];
     if ([layout isEqualToString:@"compact"]) flags |= MSLSFlagCompact;
+    if ([layout isEqualToString:@"big"]) flags |= MSLSFlagBig;
+    if ([p boolForKey:@"lsTransparent"]) flags |= MSLSFlagTransparent;
     if ([p boolForKey:@"lsHideTimes"]) flags |= MSLSFlagHideTimes;
     if ([p boolForKey:@"lsHideProgress"]) flags |= MSLSFlagHideProgress;
     if ([p boolForKey:@"lsHideViz"]) flags |= MSLSFlagHideViz;
@@ -1244,14 +1263,17 @@ static BOOL MSLSHostsPlayer(UIView *v) {
 static CGFloat MSLSCardShorter(CGFloat *full) {
     uint64_t v = MSLSGetState(MSLS_COLLAPSE);
     if (full) *full = (v >> 16) & 0xFFFF;
-    return MSP.enabled ? (v & 0xFFFF) : 0;
+    // Net: positive = shorter, negative = taller (Big layout).
+    return MSP.enabled ? (CGFloat)(v & 0xFFFF) - (CGFloat)((v >> 48) & 0xFFFF) : 0;
 }
 static NSUInteger gCardSizeHits, gCardFrameHits;
 static const void *kCardMaskKey = &kCardMaskKey;
 // Cuts the card off at its new height with rounded corners. Works even if the list keeps the host's
 // full height (then there's just more room under it).
+static void MSLSApplyTransparent(UIView *host);
 static void MSLSMaskCard(UIView *host) {
     if (!host) return;
+    MSLSApplyTransparent(host);
     CGFloat full = 0, shorter = MSLSCardShorter(&full);
     CALayer *m = objc_getAssociatedObject(host, kCardMaskKey);
     if (shorter <= 0 || full <= shorter + 40) { if (m && host.layer.mask == m) host.layer.mask = nil; return; }
@@ -1266,11 +1288,113 @@ static void MSLSMaskCard(UIView *host) {
     [CATransaction commit];
     host.layer.mask = m;
 }
+// Transparent background: SpringBoard's frosted platter around the player fades out (the player
+// itself is drawn by MediaRemoteUI, which clears its own backgrounds).
+static const void *kPlatterAlphaKey = &kPlatterAlphaKey;
+static NSUInteger gLSPlatterHidden;
+static BOOL MSLSHoldsScene(UIView *v) {
+    if ([NSStringFromClass(v.class) containsString:@"ScenePresentationView"]) return YES;
+    for (UIView *s in v.subviews) if (MSLSHoldsScene(s)) return YES;
+    return NO;
+}
+static void MSLSApplyTransparent(UIView *host) {
+    if (!host) return;
+    BOOL clear = MSP.enabled && [MSP boolForKey:@"lsTransparent"];
+    NSUInteger n = 0;
+    // Only the frosted layer (MTMaterialView and the like), never a view that holds the player: the
+    // platter view holds both, and fading it took the player with it.
+    NSMutableArray *st = [NSMutableArray arrayWithObject:host.superview ?: host];
+    for (NSUInteger k = 0; st.count && k < 300; k++) {
+        UIView *x = st.firstObject; [st removeObjectAtIndex:0];
+        NSString *cn = NSStringFromClass(x.class);
+        if ([cn containsString:@"ScenePresentation"] || [cn containsString:@"SceneLayerHost"]) continue;
+        BOOL material = [x isKindOfClass:UIVisualEffectView.class] || [cn containsString:@"MaterialView"] || [cn containsString:@"Backdrop"];
+        BOOL fade = clear && material && !MSLSHoldsScene(x);
+        NSNumber *saved = objc_getAssociatedObject(x, kPlatterAlphaKey);
+        if (fade) {
+            if (!saved) objc_setAssociatedObject(x, kPlatterAlphaKey, @(x.alpha), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            x.alpha = 0; n++;
+            continue;
+        } else if (saved) {
+            x.alpha = saved.doubleValue;   // faded earlier (or by an older version): back
+            objc_setAssociatedObject(x, kPlatterAlphaKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        [st addObjectsFromArray:x.subviews];
+    }
+    gLSPlatterHidden = n;
+}
+
+// The player is drawn by MediaRemoteUI in a scene of its own; the card's host only shows it. To grow
+// the player (Big), that scene's size changes too: FrontBoard scene settings, frame.
+static NSString *gLSSceneInfo = @"not tried";
+static UIView *MSLSScenePresentation(UIView *host) {
+    NSMutableArray *st = [NSMutableArray arrayWithArray:host.subviews];
+    for (NSUInteger k = 0; st.count && k < 60; k++) {
+        UIView *x = st.firstObject; [st removeObjectAtIndex:0];
+        if ([NSStringFromClass(x.class) containsString:@"ScenePresentationView"]) return x;
+        [st addObjectsFromArray:x.subviews];
+    }
+    return nil;
+}
+static void MSLSResizeScene(UIView *host, CGFloat height) {
+    UIView *pv = MSLSScenePresentation(host);
+    if (!pv) { gLSSceneInfo = @"no scene view in the card"; return; }
+    @try {
+        id scene = nil;
+        NSMutableArray *tried = [NSMutableArray array];
+        for (NSString *k in @[@"presentedScene", @"scene", @"presenter.scene", @"_presenter.scene", @"_scene"]) {
+            @try { scene = [pv valueForKeyPath:k]; } @catch (__unused NSException *e) { scene = nil; }
+            [tried addObject:k];
+            if (scene && [scene respondsToSelector:@selector(settings)]) break;
+            scene = nil;
+        }
+        if (!scene) { gLSSceneInfo = [NSString stringWithFormat:@"%@ has no scene (tried %@)", NSStringFromClass(pv.class), [tried componentsJoinedByString:@", "]]; }
+        // The SpringBoard views between the card and the player keep the player's height: grow them.
+        for (UIView *v = pv; v && v != host; v = v.superview) {
+            CGRect f = v.frame;
+            if (fabs(f.size.height - height) > 0.5 && f.size.height >= 100) { f.size.height = height; v.frame = f; }
+        }
+        if (!scene) return;
+        id settings = [scene respondsToSelector:@selector(settings)] ? ((id (*)(id, SEL))objc_msgSend)(scene, @selector(settings)) : nil;
+        CGRect cur = CGRectZero;
+        if ([settings respondsToSelector:@selector(frame)]) cur = ((CGRect (*)(id, SEL))objc_msgSend)(settings, @selector(frame));
+        if (cur.size.width < 50) { gLSSceneInfo = [NSString stringWithFormat:@"%@: scene size unknown", NSStringFromClass([scene class])]; return; }
+        if (fabs(cur.size.height - height) < 0.5) { gLSSceneInfo = [NSString stringWithFormat:@"scene %.0f pt tall (as wanted)", height]; return; }
+        CGRect want = CGRectMake(cur.origin.x, cur.origin.y, cur.size.width, height);
+        SEL upd = NSSelectorFromString(@"updateSettingsWithBlock:");
+        if ([scene respondsToSelector:upd]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(scene, upd, ^(id m) {
+                if ([m respondsToSelector:@selector(setFrame:)]) ((void (*)(id, SEL, CGRect))objc_msgSend)(m, @selector(setFrame:), want);
+            });
+            gLSSceneInfo = [NSString stringWithFormat:@"scene %.0f -> %.0f pt (settings block)", cur.size.height, height];
+        } else if ([scene respondsToSelector:NSSelectorFromString(@"updateSettings:withTransitionContext:")]) {
+            id m = [settings mutableCopy];
+            if ([m respondsToSelector:@selector(setFrame:)]) ((void (*)(id, SEL, CGRect))objc_msgSend)(m, @selector(setFrame:), want);
+            ((void (*)(id, SEL, id, id))objc_msgSend)(scene, NSSelectorFromString(@"updateSettings:withTransitionContext:"), m, nil);
+            gLSSceneInfo = [NSString stringWithFormat:@"scene %.0f -> %.0f pt (settings copy)", cur.size.height, height];
+        } else {
+            gLSSceneInfo = [NSString stringWithFormat:@"%@ can't be resized", NSStringFromClass([scene class])];
+        }
+    } @catch (NSException *ex) {
+        gLSSceneInfo = [NSString stringWithFormat:@"resize failed: %@", ex.reason];
+    }
+}
+static void MSLSHostTreeWalk(UIView *v, int d, NSMutableString *o) {
+    [o appendFormat:@"\n    %@%@ %@%@", [@"" stringByPaddingToLength:d * 2 withString:@" " startingAtIndex:0], NSStringFromClass(v.class), NSStringFromCGRect(v.frame),
+     v.alpha < 0.99 ? [NSString stringWithFormat:@" a=%.2f", v.alpha] : @""];
+    if (d < 4) for (UIView *s in v.subviews) MSLSHostTreeWalk(s, d + 1, o);
+}
+static NSString *MSLSHostTree(UIView *host) {
+    NSMutableString *o = [NSMutableString string];
+    MSLSHostTreeWalk(host.superview ?: host, 0, o);
+    return o;
+}
+
 static NSString *MSLSCardStatus(void) {
     CGFloat full = 0, shorter = MSLSCardShorter(&full);
     UIView *host = gLSPlayerHostRef;
-    return [NSString stringWithFormat:@"Card: %.0f pt, %.0f shorter wanted; host %@ (list asked its size %lu times, set its frame %lu times)",
-            full, shorter, host ? NSStringFromCGRect(host.frame) : @"not found", (unsigned long)gCardSizeHits, (unsigned long)gCardFrameHits];
+    return [NSString stringWithFormat:@"Card %@; card views:%@\nCard (transparent: %lu backgrounds faded): %.0f pt, %.0f shorter wanted (negative = taller); host %@ (list asked its size %lu times, set its frame %lu times)",
+            gLSSceneInfo, host ? MSLSHostTree(host) : @"", (unsigned long)gLSPlatterHidden, full, shorter, host ? NSStringFromCGRect(host.frame) : @"not found", (unsigned long)gCardSizeHits, (unsigned long)gCardFrameHits];
 }
 
 static CGSize (*orig_supp_sizeThatFits)(UIView *, SEL, CGSize);
@@ -1278,17 +1402,43 @@ static CGSize hook_supp_sizeThatFits(UIView *self, SEL _cmd, CGSize size) {
     CGSize r = orig_supp_sizeThatFits(self, _cmd, size);
     CGFloat full = 0, shorter = MSLSCardShorter(&full);
     if (MSLSHostsPlayer(self)) gCardSizeHits++;
-    if (shorter > 0 && full > shorter + 40 && MSLSHostsPlayer(self)) r.height = full - shorter;
+    if (shorter != 0 && full > shorter + 40 && MSLSHostsPlayer(self)) r.height = full - shorter;
     return r;
 }
 static void (*orig_supp_setFrame)(UIView *, SEL, CGRect);
 static void hook_supp_setFrame(UIView *self, SEL _cmd, CGRect f) {
     CGFloat full = 0, shorter = MSLSCardShorter(&full);
     BOOL player = full > 0 && MSLSHostsPlayer(self);
-    if (player && shorter > 0 && full > shorter + 40 && fabs(f.size.height - full) < 3) f.size.height = full - shorter;
+    if (player && shorter != 0 && full > shorter + 40 && fabs(f.size.height - full) < 3) f.size.height = full - shorter;
     orig_supp_setFrame(self, _cmd, f);
-    if (player) { gCardFrameHits++; MSLSMaskCard(self); }
+    if (player) {
+        gCardFrameHits++;
+        MSLSMaskCard(self);
+        CGFloat sceneH = shorter < 0 ? full - shorter : full;   // only grown; shrinking is a mask
+        if (full > 0) MSLSResizeScene(self, sceneH);
+    }
 }
+// The player's holder views inside the card (CSActivityItemContentView, the scene view): when iOS
+// lays them out at the player's normal height, Big's taller height is kept.
+static void (*orig_holder_setFrame)(UIView *, SEL, CGRect);
+static void hook_holder_setFrame(UIView *self, SEL _cmd, CGRect f) {
+    UIView *host = gLSPlayerHostRef;
+    if (host && [self isDescendantOfView:host]) {
+        CGFloat full = 0, shorter = MSLSCardShorter(&full);
+        if (shorter < 0 && full > 0 && fabs(f.size.height - full) < 3) f.size.height = full - shorter;
+    }
+    orig_holder_setFrame(self, _cmd, f);
+}
+static void (*orig_scenepv_setFrame)(UIView *, SEL, CGRect);
+static void hook_scenepv_setFrame(UIView *self, SEL _cmd, CGRect f) {
+    UIView *host = gLSPlayerHostRef;
+    if (host && [self isDescendantOfView:host]) {
+        CGFloat full = 0, shorter = MSLSCardShorter(&full);
+        if (shorter < 0 && full > 0 && fabs(f.size.height - full) < 3) f.size.height = full - shorter;
+    }
+    orig_scenepv_setFrame(self, _cmd, f);
+}
+
 static void MSLSApplyCardHeight(void) {
     UIView *host = gLSPlayerHostRef;
     if (!host) return;
@@ -1314,6 +1464,7 @@ __attribute__((constructor)) static void MSSpringBoardInit(void) {
             [MSP reload];
             MSLSPublishSettings();
             MSLSScanSoon();
+            MSLSMaskCard(gLSPlayerHostRef);
             [MSDiscord.shared prefsChanged];
             MSReachPrefsChanged();
             MSLSFetchInfo();   // so a new Discord login shows the current song right away
@@ -1356,6 +1507,8 @@ __attribute__((constructor)) static void MSSpringBoardInit(void) {
         Class supp = NSClassFromString(@"NCNotificationListSupplementaryHostingView");
         MSHook(supp, @selector(sizeThatFits:), (IMP)hook_supp_sizeThatFits, (IMP *)&orig_supp_sizeThatFits);
         MSHook(supp, @selector(setFrame:), (IMP)hook_supp_setFrame, (IMP *)&orig_supp_setFrame);
+        MSHook(NSClassFromString(@"CSActivityItemContentView"), @selector(setFrame:), (IMP)hook_holder_setFrame, (IMP *)&orig_holder_setFrame);
+        MSHook(NSClassFromString(@"_UIScenePresentationView"), @selector(setFrame:), (IMP)hook_scenepv_setFrame, (IMP *)&orig_scenepv_setFrame);
         int crashToken;
         notify_register_dispatch("com.musicstuff/share-crash", &crashToken, dispatch_get_main_queue(), ^(int t) { MSLSShareMusicCrash(); });
         MSReachInit();

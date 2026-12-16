@@ -48,7 +48,7 @@ const void *kMSForceHiddenKey = &kMSForceHiddenKey;
             @"lsGlassPlayer": @YES, @"lsSwipeTitle": @YES, @"lsNoBigArt": @NO, @"lsHideAirPlay": @NO, @"lsHideVolume": @YES,
             @"lsHideRouteLabel": @NO, @"lsArtworkBackground": @NO, @"lsLyrics": @YES, @"nuEnabled": @YES, @"nuLockScreen": @YES, @"nuControlCenter": @YES, @"nuDynamicIsland": @YES, @"nuMusic": @YES, @"nuPodcasts": @YES, @"nuSpotify": @YES, @"nuYouTube": @YES, @"nuYouTubeMusic": @YES, @"nuSoundCloud": @YES, @"lsLyricsSize": @20, @"lsLyricsPosition": @0, @"lsArtworkStyle": @"blur",
             @"lsArtworkBlurAmount": @10, @"lsArtworkDim": @25,
-            @"lsLayout": @"standard", @"lsHideTimes": @NO, @"lsHideProgress": @NO, @"lsHideViz": @NO, @"lsHideHeadphones": @NO, @"lsHidePrev": @NO, @"lsHideNext": @NO, @"lsHideControls": @NO,
+            @"lsLayout": @"standard", @"lsHideTimes": @NO, @"lsHideProgress": @NO, @"lsHideViz": @NO, @"lsHideHeadphones": @NO, @"lsHidePrev": @NO, @"lsHideNext": @NO, @"lsHideControls": @NO, @"lsTransparent": @NO,
             // Library
             @"importButton": @YES, @"editSongInfo": @YES, @"smartShuffle": @YES, @"statsEnabled": @YES,
             // Last.fm

@@ -325,8 +325,84 @@ static void MSMarkRestartNeeded(NSDictionary *item) {
 
 #pragma mark - Slider cell
 
+// A slider drawn with plain views. The system UISlider showed nothing in these rows (in Music its
+// track and knob come out invisible), so this one owns its whole look: a rounded track, the filled
+// part in the page's color and a white knob. Drag anywhere or tap to jump.
+@interface MSSlider : UIControl
+@property (nonatomic) float minimumValue, maximumValue, value;
+@property (nonatomic, strong) UIColor *minimumTrackTintColor;
+@property (nonatomic, strong) UIView *track, *fill, *knob;
+- (void)setValue:(float)v animated:(BOOL)animated;
+@end
+@implementation MSSlider
+- (instancetype)initWithFrame:(CGRect)f {
+    if ((self = [super initWithFrame:f])) {
+        _maximumValue = 1;
+        _track = [UIView new];
+        _track.backgroundColor = [UIColor colorWithWhite:0.5 alpha:0.35];
+        _track.userInteractionEnabled = NO;
+        _fill = [UIView new];
+        _fill.backgroundColor = UIColor.systemBlueColor;
+        _fill.userInteractionEnabled = NO;
+        _knob = [UIView new];
+        _knob.backgroundColor = UIColor.whiteColor;
+        _knob.userInteractionEnabled = NO;
+        _knob.layer.shadowColor = UIColor.blackColor.CGColor;
+        _knob.layer.shadowOpacity = 0.25;
+        _knob.layer.shadowRadius = 3;
+        _knob.layer.shadowOffset = CGSizeMake(0, 1);
+        for (UIView *v in @[_track, _fill, _knob]) [self addSubview:v];
+        self.isAccessibilityElement = YES;
+        self.accessibilityTraits = UIAccessibilityTraitAdjustable;
+    }
+    return self;
+}
+- (CGSize)intrinsicContentSize { return CGSizeMake(UIViewNoIntrinsicMetric, 32); }
+- (void)setMinimumTrackTintColor:(UIColor *)c { _minimumTrackTintColor = c; self.fill.backgroundColor = c ?: UIColor.systemBlueColor; }
+- (float)fraction { float r = self.maximumValue - self.minimumValue; return r > 0 ? MAX(0, MIN(1, (self.value - self.minimumValue) / r)) : 0; }
+- (void)setValue:(float)v { _value = MAX(self.minimumValue, MIN(self.maximumValue, v)); [self setNeedsLayout]; }
+- (void)setValue:(float)v animated:(BOOL)animated {
+    self.value = v;
+    if (animated) [UIView animateWithDuration:0.2 animations:^{ [self layoutIfNeeded]; }];
+}
+- (CGFloat)knobSize { return 26; }
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height, k = self.knobSize, th = 4;
+    CGFloat x = k / 2 + (w - k) * self.fraction;
+    self.track.frame = CGRectMake(k / 2, (h - th) / 2, MAX(0, w - k), th);
+    self.track.layer.cornerRadius = th / 2;
+    self.fill.frame = CGRectMake(k / 2, (h - th) / 2, MAX(0, x - k / 2), th);
+    self.fill.layer.cornerRadius = th / 2;
+    self.knob.frame = CGRectMake(x - k / 2, (h - k) / 2, k, k);
+    self.knob.layer.cornerRadius = k / 2;
+}
+- (void)moveTo:(UITouch *)t {
+    CGFloat w = self.bounds.size.width, k = self.knobSize;
+    float f = MAX(0, MIN(1, ([t locationInView:self].x - k / 2) / MAX(1, w - k)));
+    float v = self.minimumValue + f * (self.maximumValue - self.minimumValue);
+    if (fabsf(v - self.value) < 0.0001f) return;
+    self.value = v;
+    [self layoutIfNeeded];
+    [self sendActionsForControlEvents:UIControlEventValueChanged];
+}
+- (BOOL)beginTrackingWithTouch:(UITouch *)t withEvent:(UIEvent *)e { [self moveTo:t]; return YES; }
+- (BOOL)continueTrackingWithTouch:(UITouch *)t withEvent:(UIEvent *)e { [self moveTo:t]; return YES; }
+// Only horizontal drags: a vertical swipe still scrolls the settings list.
+- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g {
+    if ([g isKindOfClass:UIPanGestureRecognizer.class] && g.view != self) {
+        CGPoint v = [(UIPanGestureRecognizer *)g velocityInView:self];
+        return fabs(v.y) > fabs(v.x);
+    }
+    return YES;
+}
+- (NSString *)accessibilityValue { return [NSString stringWithFormat:@"%.0f", round(self.value)]; }
+- (void)accessibilityIncrement { float step = (self.maximumValue - self.minimumValue) / 20; [self setValue:self.value + step animated:YES]; [self sendActionsForControlEvents:UIControlEventValueChanged | UIControlEventTouchUpInside]; }
+- (void)accessibilityDecrement { float step = (self.maximumValue - self.minimumValue) / 20; [self setValue:self.value - step animated:YES]; [self sendActionsForControlEvents:UIControlEventValueChanged | UIControlEventTouchUpInside]; }
+@end
+
 @interface MSSliderCell : UITableViewCell
-@property (nonatomic, strong) UISlider *slider;
+@property (nonatomic, strong) MSSlider *slider;
 @property (nonatomic, strong) UILabel *title, *value;
 @property (nonatomic, copy) NSString *unit;
 @end
@@ -337,7 +413,7 @@ static void MSMarkRestartNeeded(NSDictionary *item) {
         _value = [UILabel new];
         _value.font = [UIFont monospacedDigitSystemFontOfSize:15 weight:UIFontWeightSemibold];
         _value.textColor = UIColor.secondaryLabelColor;
-        _slider = [UISlider new];
+        _slider = [MSSlider new];
         UIStackView *top = [[UIStackView alloc] initWithArrangedSubviews:@[_title, _value]];
         UIStackView *v = [[UIStackView alloc] initWithArrangedSubviews:@[top, _slider]];
         v.axis = UILayoutConstraintAxisVertical;
@@ -350,20 +426,8 @@ static void MSMarkRestartNeeded(NSDictionary *item) {
             [v.topAnchor constraintEqualToAnchor:m.topAnchor], [v.bottomAnchor constraintEqualToAnchor:m.bottomAnchor],
         ]];
         self.selectionStyle = UITableViewCellSelectionStyleNone;
-        // Tap anywhere on the track to jump there (a plain UISlider only moves by dragging the knob).
-        UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapped:)];
-        [_slider addGestureRecognizer:tap];
     }
     return self;
-}
-- (void)tapped:(UITapGestureRecognizer *)t {
-    UISlider *s = self.slider;
-    CGRect track = [s trackRectForBounds:s.bounds];
-    CGFloat f = (([t locationInView:s].x - CGRectGetMinX(track)) / MAX(track.size.width, 1));
-    f = MAX(0, MIN(1, f));
-    [s setValue:s.minimumValue + f * (s.maximumValue - s.minimumValue) animated:YES];
-    [s sendActionsForControlEvents:UIControlEventValueChanged];
-    [s sendActionsForControlEvents:UIControlEventTouchUpInside];
 }
 - (void)showValue { self.value.text = [NSString stringWithFormat:@"%.0f%@", round(self.slider.value), self.unit ?: @""]; }
 @end

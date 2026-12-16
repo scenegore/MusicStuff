@@ -53,9 +53,10 @@ Other iOS versions aren't tested; Feature Check (below) shows what works on your
 - **Lyrics**: your songs' own lyrics plus synced lyrics from [LRCLIB](https://lrclib.net), in Music's
   lyrics panel and on the lock screen (size and height adjustable).
 - **Lock screen**: glass player, swipe the song title to skip (same feel as Up Next), artwork
-  background. Standard or Compact layout (one row: artwork, song, play / pause and next). Hide the
-  controls, progress bar, times, visualizer, AirPlay, headphones, previous / next, volume or route
-  label; the card gets shorter when a row goes.
+  background. Standard, Compact (one row: artwork, song, play / pause and next) or Big (large
+  artwork, bigger card) layout, and an optional see-through background. Hide the controls,
+  progress bar, times, visualizer, AirPlay, headphones, previous / next, volume or route label; the
+  card gets shorter when a row goes.
 - **Reachability player**: swipe down on the bottom edge and the song that's playing shows in the
   space at the top, with blurred artwork behind, artwork, song and controls. Side-by-side or
   centered layout, artwork and text size, Reachability height and how long it stays open.
@@ -65,7 +66,7 @@ Other iOS versions aren't tested; Feature Check (below) shows what works on your
 - **Discord status**: [iPresence](https://github.com/kainograze/iPresence) by kainograze, built in:
   "Listening to" with the song, time bar and Apple Music's icon. Log in on Discord's own page. Album
   covers come straight from the phone and are uploaded to your own Discord application (paste its
-  Application ID). Setting a status from a user account isn't allowed by Discord's terms; use at your
+  Application ID); each cover is uploaded once and remembered. Setting a status from a user account isn't allowed by Discord's terms; use at your
   own risk.
 - **Last.fm** scrobbling, **listening stats**, **song importer** (add your own files to Music),
   edit song info, Smart Shuffle.

@@ -28,7 +28,7 @@ static BOOL MSRHas(NSString *s, NSArray<NSString *> *needles) {
 
 #pragma mark - Settings from SpringBoard
 
-static struct { BOOL received, enabled, glass, hideAirPlay, hideVolume, swipe, noBigArt, hideTimes, hideProgress, hideViz, hideHeadphones, hidePrev, hideNext, compact, hideControls; } gCfg;
+static struct { BOOL received, enabled, glass, hideAirPlay, hideVolume, swipe, noBigArt, hideTimes, hideProgress, hideViz, hideHeadphones, hidePrev, hideNext, compact, hideControls, big, transparent; } gCfg;
 
 static void MSRLoadSettings(void) {
     uint64_t flags = MSLSGetState(MSLS_FLAGS);
@@ -47,6 +47,8 @@ static void MSRLoadSettings(void) {
     gCfg.hideNext = (flags & MSLSFlagHideNext) != 0;
     gCfg.compact = (flags & MSLSFlagCompact) != 0;
     gCfg.hideControls = (flags & MSLSFlagHideControls) != 0;
+    gCfg.big = (flags & MSLSFlagBig) != 0;
+    gCfg.transparent = (flags & MSLSFlagTransparent) != 0;
 }
 
 #pragma mark - Now playing title (to find the song name label)
@@ -109,6 +111,7 @@ static UIView *gCurrentItem;             // picture of the real artwork + name (
 static UIView *gIncoming;                // the neighbour that slides in
 static CGFloat gIncomingSign;            // +1 incoming from the right, -1 from the left, 0 none
 static CGRect gTrackRect;                // window coordinates
+static CGFloat gNameRightLimit, gTrackBottomLimit;   // where the drag-to-skip area has to stop (0 = no limit)
 static CFAbsoluteTime gCommitAt;         // when the commit slide started (it runs 0.32 s)
 
 static NSArray<UIView *> *MSRMoving(void) {
@@ -217,6 +220,9 @@ static void MSRSetUpTrack(void) {
     MSRTearDown();
     UIWindow *w = gNameBlock.window;
     if (!w || CGRectIsEmpty(gTrackRect)) return;
+    // Never picture Compact's buttons next to the name, or what Big has under the cover.
+    if (gNameRightLimit > 0 && CGRectGetMaxX(gTrackRect) > gNameRightLimit + 4) gTrackRect.size.width = MAX(0, gNameRightLimit + 4 - gTrackRect.origin.x);
+    if (gTrackBottomLimit > 0 && CGRectGetMaxY(gTrackRect) > gTrackBottomLimit) gTrackRect.size.height = MAX(0, gTrackBottomLimit - gTrackRect.origin.y);
     UIView *track = [[UIView alloc] initWithFrame:gTrackRect];
     track.userInteractionEnabled = NO;
     track.clipsToBounds = YES;
@@ -392,6 +398,14 @@ static void MSRDragUpdate(void) {
 + (instancetype)shared { static MSRArtBlocker *b; static dispatch_once_t o; dispatch_once(&o, ^{ b = [self new]; }); return b; }
 - (void)swallow:(UITapGestureRecognizer *)t {}
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)g { return gCfg.enabled && gCfg.noBigArt; }
+@end
+// Swipes on the artwork: the tap blocker gives up once the finger moves, and the artwork's own
+// tap could still open the big cover when the finger lifts. Blocks those too, from touch down.
+@interface MSRArtDragBlocker : UIPanGestureRecognizer
+@end
+@implementation MSRArtDragBlocker
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)g { return NO; }
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)g { return [g isKindOfClass:UITapGestureRecognizer.class] || [g isKindOfClass:UILongPressGestureRecognizer.class]; }
 // Any other tap on (or around) the artwork waits for this one, which always wins: the tap does nothing.
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)g shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)other {
     return [other isKindOfClass:UITapGestureRecognizer.class] || [other isKindOfClass:UILongPressGestureRecognizer.class];
@@ -430,6 +444,10 @@ static void MSRBlockArtTaps(UIView *art) {
     art.userInteractionEnabled = YES;
     [art addGestureRecognizer:tap];
     objc_setAssociatedObject(art, kArtBlockKey, tap, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    MSRArtDragBlocker *pan = [[MSRArtDragBlocker alloc] initWithTarget:[MSRArtBlocker shared] action:@selector(swallow:)];
+    pan.delegate = [MSRArtBlocker shared];
+    pan.cancelsTouchesInView = YES;
+    [art addGestureRecognizer:pan];
 }
 
 #pragma mark - Glass player card (2.0)
@@ -505,7 +523,7 @@ static void MSRApplyGlass(UIWindow *w, UIView *nameBlock) {
     UIView *host = w.rootViewController.view ?: w;
     MSRGlassCard *card = nil;
     for (UIView *s in host.subviews) if ([s isKindOfClass:MSRGlassCard.class]) card = (MSRGlassCard *)s;
-    BOOL want = gCfg.enabled && gCfg.glass && nameBlock && [nameBlock isDescendantOfView:host];
+    BOOL want = gCfg.enabled && gCfg.glass && !gCfg.transparent && nameBlock && [nameBlock isDescendantOfView:host];
     if (!want) { [card removeFromSuperview]; return; }
     if (!card) {
         card = [[MSRGlassCard alloc] initWithFrame:host.bounds];
@@ -560,6 +578,43 @@ static UIView *MSRCommonAncestor(UIView *a, UIView *b) {
 
 #pragma mark - Widget layout and hiding
 
+// Whether a view holds the player's text, buttons, sliders or pictures somewhere inside.
+static BOOL MSRHoldsContent(UIView *v, int depth) {
+    if ([v isKindOfClass:UILabel.class] || [v isKindOfClass:UIControl.class] || [v isKindOfClass:UIImageView.class]) return YES;
+    if (depth > 8) return NO;
+    for (UIView *s in v.subviews) if (MSRHoldsContent(s, depth + 1)) return YES;
+    return NO;
+}
+// Frames we set (Big: the artwork) and put back after each of iOS's layouts.
+static NSMapTable<UIView *, NSValue *> *gPinned;      // view -> frame we want
+static NSMapTable<UIView *, NSValue *> *gPinnedOrig;  // view -> iOS's frame, to put back
+static void MSRPin(UIView *v, CGRect f) {
+    if (!gPinned) { gPinned = [NSMapTable weakToStrongObjectsMapTable]; gPinnedOrig = [NSMapTable weakToStrongObjectsMapTable]; }
+    if (![gPinnedOrig objectForKey:v]) [gPinnedOrig setObject:[NSValue valueWithCGRect:v.frame] forKey:v];
+    [gPinned setObject:[NSValue valueWithCGRect:f] forKey:v];
+    if (!CGRectEqualToRect(v.frame, f)) v.frame = f;
+}
+static void MSRUnpinAll(void) {
+    for (UIView *v in gPinned.keyEnumerator.allObjects) {
+        NSValue *o = [gPinnedOrig objectForKey:v];
+        if (o) { v.frame = o.CGRectValue; [v.superview setNeedsLayout]; }
+    }
+    [gPinned removeAllObjects];
+    [gPinnedOrig removeAllObjects];
+}
+static void MSRReapplyPins(UIView *parent) {
+    for (UIView *v in gPinned.keyEnumerator.allObjects) {
+        if (v.superview != parent) continue;
+        CGRect f = [gPinned objectForKey:v].CGRectValue;
+        if (!CGRectEqualToRect(v.frame, f)) { [gPinnedOrig setObject:[NSValue valueWithCGRect:v.frame] forKey:v]; v.frame = f; }
+    }
+}
+static const void *kUnclipKey = &kUnclipKey;
+static const void *kVibrantKey = &kVibrantKey;   // the artist line's own blend, while we draw it plain
+static const void *kHeaderTouchKey = &kHeaderTouchKey;   // the header's own touch setting, while Compact turns it off   // containers whose clipping Big turned off
+static NSHashTable<UIView *> *gForceShown;     // views kept visible though iOS fades them (Big: volume)
+static const void *kBGColorKey = &kBGColorKey;
+static void (*orig_view_setAlpha)(UIView *, SEL, CGFloat);
 static NSHashTable<UIView *> *gMovedViews;   // views the widget layout moved, put back every scan
 
 // Moving views: transforms didn't survive, because iOS lays these rows out by setting their frames,
@@ -591,13 +646,24 @@ static void MSRReapplyMoves(UIView *parent) {
         MSRMove(v, off.x, off.y);
     }
 }
-static void (*orig_mru_layout)(UIView *, SEL), (*orig_mru_layout2)(UIView *, SEL);
+static void (*orig_mru_layout)(UIView *, SEL), (*orig_mru_layout2)(UIView *, SEL), (*orig_art_layout)(UIView *, SEL);
+static void (*orig_header_layout)(UIView *, SEL);
+static void hook_header_layout(UIView *self, SEL _cmd) {
+    orig_header_layout(self, _cmd);
+    if (gPinned.count) MSRReapplyPins(self);
+    if (gMovedViews.count) MSRReapplyMoves(self);
+}
+static void hook_art_layout(UIView *self, SEL _cmd) {
+    orig_art_layout(self, _cmd);
+    if (gPinned.count) MSRReapplyPins(self);
+}
 static void hook_mru_layout2(UIView *self, SEL _cmd) {
     orig_mru_layout2(self, _cmd);
     if (gMovedViews.count) MSRReapplyMoves(self);
 }
 static void hook_mru_layout(UIView *self, SEL _cmd) {
     orig_mru_layout(self, _cmd);
+    if (gPinned.count) MSRReapplyPins(self);
     if (gMovedViews.count) MSRReapplyMoves(self);
 }
 static NSString *gLayoutSummary;   // what the last scan found, for the report
@@ -665,7 +731,19 @@ static void MSRApplyCardHeight(UIView *inside) {
 
 // Cuts a view off at `width` (0 = not cut). Used to stop the song name before the compact buttons.
 static const void *kClipKey = &kClipKey;
+static void MSRPin(UIView *v, CGRect f);
+// Makes a view narrower (its left edge stays): the song name then stops before our buttons and a
+// long name scrolls within that width like it normally does. Kept through iOS's layouts.
+static void MSRNarrow(UIView *v, CGFloat width) {
+    if (!v || width < 40) return;
+    CGRect f = v.frame;
+    if (f.size.width <= width) return;
+    f.size.width = width;
+    MSRPin(v, f);
+}
 static void MSRClipWidth(UIView *v, CGFloat width) {
+    // On the view inside it: iOS's name view sets its own mask (one line tall), which ate the artist.
+    if (v.subviews.count == 1 && v.subviews.firstObject.bounds.size.height >= v.bounds.size.height - 1) v = v.subviews.firstObject;
     CALayer *m = objc_getAssociatedObject(v, kClipKey);
     if (width <= 0) { if (m) { if (v.layer.mask == m) v.layer.mask = nil; objc_setAssociatedObject(v, kClipKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); } return; }
     if (!m) { m = [CALayer layer]; m.backgroundColor = UIColor.blackColor.CGColor; objc_setAssociatedObject(v, kClipKey, m, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
@@ -678,8 +756,32 @@ static void MSRClipWidth(UIView *v, CGFloat width) {
 static void MSRCustomize(UIWindow *w, UIView *nameBlock, NSArray<UIView *> *routeViews) {
     if (!nameBlock) return;   // not the player's window
     if (!gMovedViews) gMovedViews = [NSHashTable weakObjectsHashTable];
+    if (!gForceShown) gForceShown = [NSHashTable weakObjectsHashTable];
     for (UIView *v in gMovedViews.allObjects) MSRUnmove(v);
     [gMovedViews removeAllObjects];
+    MSRUnpinAll();
+    gNameRightLimit = gTrackBottomLimit = 0;
+    if (!(gCfg.enabled && gCfg.compact)) {
+        NSMutableArray *st = [NSMutableArray arrayWithObject:w];
+        for (NSUInteger n = 0; st.count && n < 400; n++) {
+            UIView *x = st.firstObject; [st removeObjectAtIndex:0];
+            NSNumber *t = objc_getAssociatedObject(x, kHeaderTouchKey);
+            if (t) { x.userInteractionEnabled = t.boolValue; objc_setAssociatedObject(x, kHeaderTouchKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); break; }
+            [st addObjectsFromArray:x.subviews];
+        }
+    }
+    {   // masks from older versions (the name used to be cut off with one) go
+        NSMutableArray *st = [NSMutableArray arrayWithObject:w];
+        for (NSUInteger n = 0; st.count && n < 600; n++) {
+            UIView *x = st.firstObject; [st removeObjectAtIndex:0];
+            if ([NSStringFromClass(x.class) isEqualToString:@"MRUNowPlayingLabelView"]) {
+                MSRClipWidth(x, 0);
+                for (UIView *c in x.subviews) MSRClipWidth(c, 0);
+                break;
+            }
+            [st addObjectsFromArray:x.subviews];
+        }
+    }
 
     BOOL on = gCfg.enabled;
     CGRect nameRect = [nameBlock convertRect:nameBlock.bounds toView:w];
@@ -790,11 +892,16 @@ static void MSRCustomize(UIWindow *w, UIView *nameBlock, NSArray<UIView *> *rout
     [bands sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) {
         return [@(CGRectGetMinY([a[0] convertRect:[a[0] bounds] toView:w])) compare:@(CGRectGetMinY([b[0] convertRect:[b[0] bounds] toView:w]))];
     }];
+    // The card's own height without our growing it (the window may grow with the card).
+    static CGFloat gNaturalH;
+    static CGFloat gLastGrow;
+    if (gLastGrow <= 0 || gNaturalH <= 0) gNaturalH = w.bounds.size.height;
+    CGFloat H = gNaturalH;
     CGFloat shift = 0;
     for (NSUInteger k = 0; k < bands.count; k++) {
         UIView *v = bands[k][0];
         CGFloat top = CGRectGetMinY([v convertRect:v.bounds toView:w]);
-        CGFloat nextTop = k + 1 < bands.count ? CGRectGetMinY([bands[k + 1][0] convertRect:[bands[k + 1][0] bounds] toView:w]) : MAX(CGRectGetMaxY([v convertRect:v.bounds toView:w]), w.bounds.size.height - 14);
+        CGFloat nextTop = k + 1 < bands.count ? CGRectGetMinY([bands[k + 1][0] convertRect:[bands[k + 1][0] bounds] toView:w]) : MAX(CGRectGetMaxY([v convertRect:v.bounds toView:w]), H - 14);
         if ([bands[k][1] boolValue]) { shift += MAX(0, nextTop - top); continue; }
         if (shift > 0) MSRMove(v, 0, -shift);
     }
@@ -810,6 +917,13 @@ static void MSRCustomize(UIWindow *w, UIView *nameBlock, NSArray<UIView *> *rout
         CGPoint targets[2] = { CGPointMake(right - 22 - 44, cy), CGPointMake(right - 22, cy) };
         // The whole buttons row moves up to the song name's row (buttons outside their row would be
         // cut off), then play / pause and next slide to its right end.
+        // The name's row goes in front of the moved buttons row (under it, the artist line wasn't
+        // drawn); it then lets touches through to the buttons.
+        if (header && row && header.superview == row.superview) {
+            [header.superview bringSubviewToFront:header];
+            if (!objc_getAssociatedObject(header, kHeaderTouchKey)) objc_setAssociatedObject(header, kHeaderTouchKey, @(header.userInteractionEnabled), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            header.userInteractionEnabled = NO;
+        }
         CGFloat rowDY = 0;
         if (row) {
             CGRect rr = [row convertRect:row.bounds toView:w];
@@ -824,10 +938,9 @@ static void MSRCustomize(UIWindow *w, UIView *nameBlock, NSArray<UIView *> *rout
         }
         if (labelView) {
             CGRect lr = [labelView convertRect:labelView.bounds toView:w];
-            MSRClipWidth(labelView, targets[0].x - 26 - lr.origin.x);
+            MSRNarrow(labelView, targets[0].x - 26 - lr.origin.x);
+            gNameRightLimit = targets[0].x - 26;
         }
-    } else if (labelView) {
-        MSRClipWidth(labelView, 0);
     }
 
     // Tell SpringBoard how much shorter the card is (it sizes and clips the card).
@@ -836,19 +949,103 @@ static void MSRCustomize(UIWindow *w, UIView *nameBlock, NSArray<UIView *> *rout
     if (compact && gArtView) {
         CGRect ar = [gArtView convertRect:gArtView.bounds toView:w];
         CGFloat want = CGRectGetMaxY(ar) + CGRectGetMinY(ar);
-        if (want > 40 && w.bounds.size.height - want > shift) shift = w.bounds.size.height - want;
+        if (want > 40 && H - want > shift) shift = H - want;
     }
+    // Big: a large cover with the song name beside it, the time row and the buttons under the
+    // cover, then the volume slider (which iOS keeps invisible on this card) in its own row; the
+    // card grows to fit.
+    CGFloat grow = 0;
+    UIView *vol = findClass(@"MRUNowPlayingVolumeControlsView");
+    UIView *labelV = findClass(@"MRUNowPlayingLabelView");
+    BOOL big = on && gCfg.big && !compact;
+    UIView *artBox = findClass(@"MRUArtworkView") ?: gArtView;   // the whole artwork view (image, shadow)
+    if (big && artBox.superview) {
+        CGRect af = artBox.frame;                           // in its parent
+        CGRect aw = [artBox convertRect:artBox.bounds toView:w];
+        CGFloat S = 104, grew = S - aw.size.width;
+        MSRPin(artBox, CGRectMake(af.origin.x, af.origin.y, S, S));
+        for (UIView *sub in artBox.subviews) MSRPin(sub, CGRectMake(0, 0, S, S));   // image, shadow, placeholder
+        CGFloat artBottom = aw.origin.y + S;
+        for (UIView *c = labelV.superview; c && c != w; c = c.superview) {
+            if (c.clipsToBounds && !objc_getAssociatedObject(c, kUnclipKey)) { objc_setAssociatedObject(c, kUnclipKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC); c.clipsToBounds = NO; }
+        }
+        if (labelV) {
+            CGRect lr = [labelV convertRect:labelV.bounds toView:w];
+            CGFloat limit = CGRectGetMaxX(header ? [header convertRect:header.bounds toView:w] : lr);
+            for (UIView *b in headerOut) if (b.alpha > 0.05 && !b.hidden) limit = MIN(limit, CGRectGetMinX([b convertRect:b.bounds toView:w]) - 6);
+            for (UIView *z in viz) if (z.alpha > 0.05 && !z.hidden) limit = MIN(limit, CGRectGetMinX([z convertRect:z.bounds toView:w]) - 6);
+            MSRNarrow(labelV, limit - (lr.origin.x + grew));   // narrower first (keeps its left edge), then moved
+            lr = [labelV convertRect:labelV.bounds toView:w];
+            MSRMove(labelV, grew, (aw.origin.y + S / 2) - CGRectGetMidY(lr));
+            gNameRightLimit = limit;
+        }
+        gTrackBottomLimit = artBottom + 6;
+        // Rows still shown move under the cover, in order.
+        CGFloat y = artBottom + 10;
+        for (NSArray *b in bands) {
+            if ([b[1] boolValue]) continue;
+            UIView *v = b[0];
+            NSArray *m = objc_getAssociatedObject(v, kMoveKey);
+            CGFloat curTop = CGRectGetMinY([v convertRect:v.bounds toView:w]);
+            CGFloat curOff = m ? [m[0] CGPointValue].y : 0;
+            MSRMove(v, 0, curOff + (y - curTop));
+            y += v.bounds.size.height + 4;
+        }
+        CGFloat bottom = y;
+        if (vol) {
+            MSRSetHidden(vol, NO);
+            [gForceShown addObject:vol];
+            orig_view_setAlpha(vol, @selector(setAlpha:), 1);
+            vol.userInteractionEnabled = YES;
+            CGRect vr = [vol convertRect:vol.bounds toView:w];
+            NSArray *m = objc_getAssociatedObject(vol, kMoveKey);
+            CGFloat curOff = m ? [m[0] CGPointValue].y : 0;
+            MSRMove(vol, 0, curOff + (y + 10 - vr.origin.y));   // clear of the buttons' touch areas
+            bottom = y + 10 + vr.size.height;
+        }
+        grow = MAX(0, bottom + 16 - (H - shift));
+    }
+    if (!big) for (UIView *c = labelV.superview; c && c != w; c = c.superview)
+        if (objc_getAssociatedObject(c, kUnclipKey)) { c.clipsToBounds = YES; objc_setAssociatedObject(c, kUnclipKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+    if (!big && vol && [gForceShown containsObject:vol]) {
+        [gForceShown removeObject:vol];
+        orig_view_setAlpha(vol, @selector(setAlpha:), 0);
+    }
+    gLastGrow = grow;
     gCardCut = shift;
     MSRGlassCard *glass = gGlassCard;
-    if (glass.superview) { CGRect gb = glass.superview.bounds; gb.size.height -= shift; glass.frame = gb; }
+    if (glass.superview) { CGRect gb = glass.superview.bounds; gb.size.height = H - shift + grow; glass.frame = gb; }
     CGFloat radius = glass ? glass.radius : 0;
     if (radius < 4) for (UIView *v = nameBlock; v && v != w; v = v.superview) radius = MAX(radius, v.layer.cornerRadius);
     if (radius < 4) radius = 24;
-    uint64_t packed = ((uint64_t)lround(MIN(shift, 400.0)) & 0xFFFF) | (((uint64_t)lround(w.bounds.size.height) & 0xFFFF) << 16) | (((uint64_t)lround(radius * 10) & 0xFFFF) << 32);
+    uint64_t packed = ((uint64_t)lround(MIN(shift, 400.0)) & 0xFFFF) | (((uint64_t)lround(H) & 0xFFFF) << 16) | (((uint64_t)lround(radius * 10) & 0xFFFF) << 32) |
+                      (((uint64_t)lround(MIN(grow, 400.0)) & 0xFFFF) << 48);
     static uint64_t lastPacked = UINT64_MAX;
     if (packed != lastPacked) { lastPacked = packed; MSLSSetState(MSLS_COLLAPSE, packed); notify_post(MSLS_COLLAPSE_POST); }
-    gCardInfo = [NSString stringWithFormat:@"%.0f pt tall, %.0f pt shorter", w.bounds.size.height, shift];
-    gLayoutSummary = [NSString stringWithFormat:@"card: %@; times %lu, progress bars %lu, visualizers %lu, buttons in a row %lu, output buttons %lu next to the name + %lu lower", gCardInfo,
+    // Transparent: the platter's own background goes too (the glass card is already off).
+    NSUInteger bgHidden = 0;
+    {
+        NSMutableArray *st = [NSMutableArray arrayWithObject:w];
+        CGFloat area = w.bounds.size.width * H;
+        for (NSUInteger n = 0; st.count && n < 400; n++) {
+            UIView *x = st.firstObject; [st removeObjectAtIndex:0];
+            if (x == gArtView || [x isKindOfClass:MSRGlassCard.class]) continue;
+            NSString *cn = NSStringFromClass(x.class).lowercaseString;
+            BOOL bg = (MSRHas(cn, @[@"materialview", @"backdrop", @"visualeffect", @"platterview"]) || [x isKindOfClass:UIVisualEffectView.class]) &&
+                      x.bounds.size.width * x.bounds.size.height >= area * 0.6 && !MSRHoldsContent(x, 0);   // text and buttons sit in effect views too
+            if (bg) { MSRSetHidden(x, on && gCfg.transparent); if (on && gCfg.transparent) bgHidden++; continue; }
+            if (x != w && x.bounds.size.width * x.bounds.size.height >= area * 0.6) {
+                if (!objc_getAssociatedObject(x, kBGColorKey)) objc_setAssociatedObject(x, kBGColorKey, x.backgroundColor ?: (id)NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                id saved = objc_getAssociatedObject(x, kBGColorKey);
+                x.backgroundColor = (on && gCfg.transparent) ? UIColor.clearColor : ([saved isKindOfClass:UIColor.class] ? saved : nil);
+            }
+            [st addObjectsFromArray:x.subviews];
+        }
+    }
+    gCardInfo = [NSString stringWithFormat:@"window %.0f pt tall (card %.0f), %.0f pt shorter, %.0f pt taller%@", w.bounds.size.height, H, shift, grow,
+                 gCfg.transparent ? [NSString stringWithFormat:@", transparent (%lu backgrounds hidden)", (unsigned long)bgHidden] : @""];
+    gLayoutSummary = [NSString stringWithFormat:@"card: %@; drag area %@ (name stops at %.0f, below %.0f); times %lu, progress bars %lu, visualizers %lu, buttons in a row %lu, output buttons %lu next to the name + %lu lower", gCardInfo,
+                      NSStringFromCGRect(CGRectIntegral(gTrackRect)), gNameRightLimit, gTrackBottomLimit,
                       (unsigned long)times.count, (unsigned long)outerBars.count, (unsigned long)viz.count, (unsigned long)transport.count,
                       (unsigned long)headerOut.count, (unsigned long)lower.count];
 }
@@ -914,7 +1111,7 @@ static void MSRScanWindow(UIWindow *w) {
                        ([v isKindOfClass:UIControl.class] && MSRHas(label, @[@"airplay", @"route", @"headphones", @"airpods", @"speaker", @"output"]));
         BOOL isVolume = MSRHas(n, @[@"volume"]) || ([v isKindOfClass:UISlider.class] && MSRHas(label, @[@"volume"]));
         if (isRoute) { routes++; [routeViews addObject:v]; }
-        if (isVolume) { volumes++; MSRSetHidden(v, gCfg.enabled && gCfg.hideVolume); }
+        if (isVolume) { volumes++; MSRSetHidden(v, gCfg.enabled && gCfg.hideVolume && !(gCfg.big && !gCfg.compact)); }
         if ([v isKindOfClass:UILabel.class]) {
             UILabel *l = (UILabel *)v;
             labels++;
@@ -972,6 +1169,10 @@ static void MSRScanWindow(UIWindow *w) {
                           (((uint64_t)r.size.width & 0xFFFF) << 32) | (((uint64_t)r.size.height & 0xFFFF) << 48);
         MSLSSetState(MSLS_NAMERECT, packed);
         gTrackRect = MSRComputeTrackRect(w, nameBlock, art, MSLSUnpackRect(MSLSGetState(MSLS_VIZRECT)));
+        // Dragging to skip only starts on the artwork and name: not on Compact's buttons next to the
+        // name (they'd slide away with it), not below the cover in Big (buttons, volume).
+        if (gTrackBottomLimit > 0 && CGRectGetMaxY(gTrackRect) > gTrackBottomLimit) gTrackRect.size.height = MAX(0, gTrackBottomLimit - gTrackRect.origin.y);
+        if (gNameRightLimit > 0 && CGRectGetMaxX(gTrackRect) > gNameRightLimit + 4) gTrackRect.size.width = MAX(0, gNameRightLimit + 4 - gTrackRect.origin.x);
         // Where the Up Next row is, so SpringBoard can keep the camera / widgets swipe off it.
         {
             // Cached; the tree is only searched again if the row went away (at most every 2 s).
@@ -1011,6 +1212,26 @@ static void MSRScanWindow(UIWindow *w) {
     }
 
     MSRCustomize(w, nameBlock, routeViews);
+    // The artist line is drawn "vibrant" (blended with the card's frosted background). With the
+    // card moved or see-through that drew nothing: draw it as plain, slightly dimmed text instead.
+    if (gArtistLabel) {
+        BOOL plain = gCfg.enabled && (gCfg.compact || gCfg.big || gCfg.transparent);
+        for (UIView *x = gArtistLabel; x && x != w; x = x.superview) {
+            if ([NSStringFromClass(x.class) isEqualToString:@"MRUNowPlayingLabelView"]) break;
+            if (plain && x.layer.compositingFilter) {
+                if (!objc_getAssociatedObject(x, kVibrantKey)) objc_setAssociatedObject(x, kVibrantKey, x.layer.compositingFilter, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                x.layer.compositingFilter = nil;
+            } else if (!plain && objc_getAssociatedObject(x, kVibrantKey)) {
+                x.layer.compositingFilter = objc_getAssociatedObject(x, kVibrantKey);
+                objc_setAssociatedObject(x, kVibrantKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+        }
+        if (plain && [gArtistLabel isKindOfClass:UILabel.class]) {
+            UILabel *l = (UILabel *)gArtistLabel;
+            CGFloat white = 0, alpha = 0;
+            if (![l.textColor getWhite:&white alpha:&alpha] || alpha < 0.5 || white < 0.9) l.textColor = [UIColor colorWithWhite:1 alpha:0.62];
+        }
+    }
     MSRDumpTree(w, titleLabel);
     MSRApplyGlass(w, nameBlock);
     if (titleLabel) gStatus |= MSRStatusTitleFound;
@@ -1050,8 +1271,8 @@ static void MSRScanSoon(void) {
 
 #pragma mark - Hooks
 
-static void (*orig_view_setAlpha)(UIView *, SEL, CGFloat);
 static void hook_view_setAlpha(UIView *self, SEL _cmd, CGFloat alpha) {
+    if (gForceShown.count && [gForceShown containsObject:self]) alpha = 1;
     NSArray *saved = objc_getAssociatedObject(self, kHiddenKey);
     if (saved) {
         objc_setAssociatedObject(self, kHiddenKey, @[@(alpha), saved[1]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -1075,6 +1296,8 @@ __attribute__((constructor)) static void MSMediaRemoteUIInit(void) {
         notify_register_dispatch(MSLS_DRAG_POST, &dragToken, dispatch_get_main_queue(), ^(int t) { MSRDragUpdate(); });
         MSHook(UIView.class, @selector(setAlpha:), (IMP)hook_view_setAlpha, (IMP *)&orig_view_setAlpha);
         MSHook(UIWindow.class, @selector(layoutSubviews), (IMP)hook_win_layout, (IMP *)&orig_win_layout);
+        MSHook(NSClassFromString(@"MRUArtworkView"), @selector(layoutSubviews), (IMP)hook_art_layout, (IMP *)&orig_art_layout);
+        MSHook(NSClassFromString(@"MRUNowPlayingHeaderView"), @selector(layoutSubviews), (IMP)hook_header_layout, (IMP *)&orig_header_layout);
         for (NSString *cn in @[@"MRUNowPlayingView", @"MRUNowPlayingTransportControlsView"]) {
             Class c = NSClassFromString(cn);
             if (!c) continue;

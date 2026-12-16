@@ -51,6 +51,7 @@ typedef NS_ENUM(NSInteger, DCConnectionState) { DCDisconnected, DCConnecting, DC
 @property (nonatomic) BOOL cooldownActive, pendingUpdate;
 @property (nonatomic, copy) NSString *lastSent;
 // Pictures
+@property (nonatomic, copy) NSString *artStep;    // what happened to the last cover (for the report)
 @property (nonatomic, copy) NSString *musicIcon;   // mp:external/... of the Music icon
 @property (nonatomic) BOOL musicIconLoading;
 @property (nonatomic) CFAbsoluteTime iconWaitStart;      // holding the first status until the icon is ready
@@ -70,6 +71,8 @@ typedef NS_ENUM(NSInteger, DCConnectionState) { DCDisconnected, DCConnecting, DC
 
 @implementation MSDiscord
 
+// Album covers already prepared (song -> picture), kept across resprings: preparing one takes a while.
+static NSString *MSDArtCachePath(void) { return MSJBPath(@"/var/mobile/Library/MusicStuff/discord-art.plist"); }
 static NSString *MSDIconCachePath(void) { return MSJBPath(@"/var/mobile/Library/MusicStuff/discord-icon.plist"); }
 
 + (instancetype)shared {
@@ -87,6 +90,10 @@ static NSString *MSDIconCachePath(void) { return MSJBPath(@"/var/mobile/Library/
         oq.maxConcurrentOperationCount = 1;
         _session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration delegate:self delegateQueue:oq];
         _artCache = [NSMutableDictionary dictionary];
+        NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:MSDArtCachePath()];
+        NSString *savedApp = saved[@"app"];
+        if ([saved[@"covers"] isKindOfClass:NSDictionary.class] && [savedApp isEqualToString:MSDUserAppId() ?: @""])
+            [_artCache addEntriesFromDictionary:saved[@"covers"]];
         _status = @"off";
         // The Music icon picture from last time, so the very first status after a respring already has it.
         NSDictionary *icon = [NSDictionary dictionaryWithContentsOfFile:MSDIconCachePath()];
@@ -118,7 +125,7 @@ static BOOL MSDEnabled(void) { return MSP.enabled && [MSP boolForKey:@"discordEn
     dispatch_sync(self.q, ^{
         BOOL playing = [self.currentState[@"musicIsPlaying"] boolValue];
         s = [NSString stringWithFormat:@"%@%@%@; album art: %@", self.status, playing ? @", showing a song" : @"", self.musicIcon ? @"" : @", Music icon not loaded yet",
-             !MSDUserAppId() ? @"needs an Application ID" : self.artProblem ?: [NSString stringWithFormat:@"ok (%lu uploaded)", (unsigned long)self.appAssets.count]];
+             !MSDUserAppId() ? @"needs an Application ID" : self.artProblem ?: [NSString stringWithFormat:@"ok (%lu uploaded; %@)", (unsigned long)self.appAssets.count, self.artStep ?: @"no cover sent yet"]];
     });
     return s;
 }
@@ -551,7 +558,7 @@ static NSData *MSDSquarePNG(NSData *data) {
     }
     NSString *name = MSDAssetName(key);
     NSString *existing = self.appAssets[name];
-    if (existing) { self.artCache[key] = existing; self.lastSent = nil; [self jsonSender]; return; }
+    if (existing) { self.artCache[key] = @""; [self waitForAsset:existing key:key tries:45]; return; }   // already uploaded: just its picture link
 
     self.artCache[key] = @"";   // uploading
     if (self.artCache.count > 300) [self.artCache removeAllObjects];
@@ -579,20 +586,37 @@ static NSData *MSDSquarePNG(NSData *data) {
     }] resume];
 }
 
+- (void)saveArtCache {
+    NSMutableDictionary *covers = [NSMutableDictionary dictionary];
+    [self.artCache enumerateKeysAndObjectsUsingBlock:^(NSString *k, NSString *v, BOOL *stop) { if (v.length) covers[k] = v; }];
+    NSString *path = MSDArtCachePath();
+    [NSFileManager.defaultManager createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+    [@{@"app": MSDUserAppId() ?: @"", @"covers": covers} writeToFile:path atomically:YES];
+}
+
 // A new asset takes a little while to reach Discord's servers: keep showing the Music icon until it's there.
 - (void)waitForAsset:(NSString *)aid key:(NSString *)key tries:(int)tries {
     NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"https://cdn.discordapp.com/app-assets/%@/%@.png", MSDUserAppId(), aid]];
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u];
-    req.HTTPMethod = @"HEAD";
+    req.cachePolicy = NSURLRequestReloadIgnoringLocalCacheData;   // a plain download: HEAD never came back ready
     [[self.session dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
         NSInteger code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
-        if (code == 200 || tries >= 36) {   // ready (or 3 minutes passed: use it anyway)
-            self.artCache[key] = aid;
-            self.lastSent = nil;
-            [self jsonSender];
+        if (code == 200 || tries >= 45) {   // ready (or 90 s passed: use it anyway)
+            // Sent as an "mp:" picture link (like the Music icon), the asset number as a fallback.
+            [self proxyImage:u.absoluteString done:^(NSString *asset) {
+                dispatch_async(self.q, ^{
+                    self.artCache[key] = asset.length ? asset : aid;
+                    [self saveArtCache];
+                    self.artStep = [NSString stringWithFormat:@"last cover ready as %@ after %d checks", asset.length ? @"a picture link" : @"an asset number", tries + 1];
+                    self.lastSent = nil;
+                    [self jsonSender];
+                    // Discord can drop an update that comes right after the song change's: send again.
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), self.q, ^{ self.lastSent = nil; [self jsonSender]; });
+                });
+            }];
             return;
         }
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), self.q, ^{ [self waitForAsset:aid key:key tries:tries + 1]; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), self.q, ^{ [self waitForAsset:aid key:key tries:tries + 1]; });
     }] resume];
 }
 

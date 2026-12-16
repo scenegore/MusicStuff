@@ -191,8 +191,9 @@ NSArray<NSDictionary *> *MSSchemaPages(void) {
                     LIST(@"lsLyricsPosition", @"Height", @[@0, @12, @25, @40, @60, @100],
                          @[@"Just above the buttons", @"A little higher", @"Higher", @"Lower third", @"Upper half", @"Middle of the screen"], NO),
                 ]),
-                GROUP(@"Widget", @"Compact is one row: artwork, song, and play / pause and next right next to it. The card gets shorter. Drag the song name left for the next song or right to go back: it follows your finger.", @[
-                    LIST(@"lsLayout", @"Layout", @[@"standard", @"compact"], @[@"Standard", @"Compact"], NO),
+                GROUP(@"Widget", @"Compact is one row: artwork, song, and play / pause and next right next to it; the card gets shorter. Big is the full player, with the volume slider in its own row under the buttons; the card gets taller. Transparent background leaves only the artwork, text and buttons on your wallpaper. Drag the song name left for the next song or right to go back: it follows your finger.", @[
+                    LIST(@"lsLayout", @"Layout", @[@"standard", @"compact", @"big"], @[@"Standard", @"Compact", @"Big"], NO),
+                    SW(@"lsTransparent", @"Transparent background"),
                     SW(@"lsSwipeTitle", @"Drag song name to skip"),
                     SW(@"lsNoBigArt", @"Don't open big artwork on tap"),
                 ]),
