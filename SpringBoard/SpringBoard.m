@@ -429,7 +429,9 @@ static BOOL MSLSCovered(void) {
     UIApplication *app = UIApplication.sharedApplication;
     if ([app respondsToSelector:@selector(_accessibilityFrontMostApplication)]) {
         id front = ((id (*)(id, SEL))objc_msgSend)(app, @selector(_accessibilityFrontMostApplication));
-        if (front) return YES;   // an app (the camera) is open over the lock screen
+        // Only the camera: the app you locked the phone from (Music) still counts as "in front".
+        NSString *bid = [front respondsToSelector:@selector(bundleIdentifier)] ? [front bundleIdentifier] : nil;
+        if ([bid.lowercaseString containsString:@"camera"]) return YES;
     }
     UIView *host = gLSPlayerHostRef;
     if (host.window) {

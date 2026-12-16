@@ -21,7 +21,7 @@ OUT = os.path.join(ROOT, "packages")
 
 PACKAGE = "com.musicstuff.tweak"
 NAME = "MusicStuff"
-VERSION = "2.6.0"
+VERSION = "2.6.3"
 REPO_URL = "https://scenegore.github.io/repo/"   # the Sileo / Zebra repo (github.com/scenegore/repo)
 MIN_IOS = "15.0"
 # Testing-only tools (Feature Check → Take Screenshots). `python3 build.py --release` leaves them out.

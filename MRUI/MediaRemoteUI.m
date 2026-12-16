@@ -610,7 +610,8 @@ static void MSRReapplyPins(UIView *parent) {
     }
 }
 static const void *kUnclipKey = &kUnclipKey;
-static const void *kVibrantKey = &kVibrantKey;   // the artist line's own blend, while we draw it plain
+static const void *kVibrantKey = &kVibrantKey;
+static const void *kVibrantFiltersKey = &kVibrantFiltersKey;   // the artist line's vibrancy filter, while we draw it plain   // the artist line's own blend, while we draw it plain
 static const void *kHeaderTouchKey = &kHeaderTouchKey;   // the header's own touch setting, while Compact turns it off   // containers whose clipping Big turned off
 static NSHashTable<UIView *> *gForceShown;     // views kept visible though iOS fades them (Big: volume)
 static const void *kBGColorKey = &kBGColorKey;
@@ -1080,6 +1081,18 @@ static void MSRDumpTree(UIWindow *w, UILabel *title) {
                                  NSStringFromClass(v.class), r.origin.x, r.origin.y, r.size.width, r.size.height];
         if (v.hidden) [line appendString:@" HIDDEN"];
         if (v.alpha < 0.99) [line appendFormat:@" a=%.2f", v.alpha];
+        if (v.layer.opacity < 0.99) [line appendFormat:@" layerOpacity=%.2f", v.layer.opacity];
+        if (v.layer.hidden && !v.hidden) [line appendString:@" layerHidden"];
+        if (v.layer.compositingFilter) [line appendFormat:@" blend=%@", v.layer.compositingFilter];
+        if (v.layer.filters.count) [line appendFormat:@" filters=%lu", (unsigned long)v.layer.filters.count];
+        if (v.layer.mask) [line appendFormat:@" mask=%@", NSStringFromCGRect(v.layer.mask.frame)];
+        if (v.maskView) [line appendString:@" maskView"];
+        if (v.clipsToBounds) [line appendString:@" clips"];
+        if ([v isKindOfClass:UILabel.class]) {
+            CGFloat r = 0, g = 0, b = 0, al = 0;
+            [((UILabel *)v).textColor getRed:&r green:&g blue:&b alpha:&al];
+            [line appendFormat:@" color=%.2f,%.2f,%.2f,%.2f", r, g, b, al];
+        }
         if (objc_getAssociatedObject(v, kHiddenKey)) [line appendString:@" [hidden by MusicStuff]"];
         if (!CGAffineTransformIsIdentity(v.transform)) [line appendString:@" moved"];
         if ([v isKindOfClass:UILabel.class]) [line appendFormat:@" \"%@\"", [((UILabel *)v).text ?: @"" substringToIndex:MIN((NSUInteger)30, ((UILabel *)v).text.length)]];
@@ -1218,6 +1231,13 @@ static void MSRScanWindow(UIWindow *w) {
         BOOL plain = gCfg.enabled && (gCfg.compact || gCfg.big || gCfg.transparent);
         for (UIView *x = gArtistLabel; x && x != w; x = x.superview) {
             if ([NSStringFromClass(x.class) isEqualToString:@"MRUNowPlayingLabelView"]) break;
+            if (plain && x.layer.filters.count) {
+                if (!objc_getAssociatedObject(x, kVibrantFiltersKey)) objc_setAssociatedObject(x, kVibrantFiltersKey, x.layer.filters, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                x.layer.filters = nil;
+            } else if (!plain && objc_getAssociatedObject(x, kVibrantFiltersKey)) {
+                x.layer.filters = objc_getAssociatedObject(x, kVibrantFiltersKey);
+                objc_setAssociatedObject(x, kVibrantFiltersKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
             if (plain && x.layer.compositingFilter) {
                 if (!objc_getAssociatedObject(x, kVibrantKey)) objc_setAssociatedObject(x, kVibrantKey, x.layer.compositingFilter, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
                 x.layer.compositingFilter = nil;
