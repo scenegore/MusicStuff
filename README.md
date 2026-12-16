@@ -21,24 +21,32 @@
 
 <table align="center">
   <tr>
-    <td><img src="docs/screenshots/library.png" width="250" alt="Library with the glass tab bar"></td>
     <td><img src="docs/screenshots/now-playing.png" width="250" alt="Glass Now Playing"></td>
-    <td><img src="docs/screenshots/reachability.png" width="250" alt="Music player in Reachability"></td>
+    <td><img src="docs/screenshots/lyrics.png" width="250" alt="Synced lyrics"></td>
+    <td><img src="docs/screenshots/library.png" width="250" alt="Library, glass tab bar"></td>
   </tr>
   <tr align="center">
-    <td>Library, glass tab bar</td>
     <td>Glass Now Playing</td>
-    <td>Player in Reachability</td>
+    <td>Synced lyrics</td>
+    <td>Library, glass tab bar</td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/lock-compact.png" width="250" alt="Compact lock screen player with lyrics"></td>
-    <td><img src="docs/screenshots/lock-lyrics.png" width="250" alt="Lock screen player without controls, with lyrics"></td>
-    <td></td>
+    <td><img src="docs/screenshots/settings.png" width="250" alt="MusicStuff settings"></td>
+    <td><img src="docs/screenshots/lock-big.png" width="250" alt="Big lock screen player"></td>
+    <td><img src="docs/screenshots/lock-compact.png" width="250" alt="Compact lock screen player, lyrics"></td>
   </tr>
   <tr align="center">
+    <td>MusicStuff settings</td>
+    <td>Big lock screen player</td>
     <td>Compact lock screen player, lyrics</td>
-    <td>Lock screen player without controls</td>
-    <td></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/reachability.png" width="250" alt="Player in Reachability"></td>
+    <td><img src="docs/screenshots/discord.png" width="250" alt="Discord status"></td>
+  </tr>
+  <tr align="center">
+    <td>Player in Reachability</td>
+    <td>Discord status</td>
   </tr>
 </table>
 
